@@ -1,0 +1,373 @@
+import BellekCore
+import SwiftUI
+
+@MainActor
+@Observable
+final class CloseReview: Identifiable {
+    nonisolated let id = UUID()
+
+    enum Stage { case review, submitting, completed }
+
+    private(set) var plan: CloseReviewPlan
+    private(set) var stage = Stage.review
+    private(set) var results: [CloseTarget: CloseResult] = [:]
+    private(set) var baseline: ComparisonSample?
+    private(set) var followUp: ComparisonSample?
+    private var completedAt: Date?
+
+    var requests: [CloseRequest] { plan.requests }
+    var hasClosedTargets: Bool { results.values.contains { $0.outcome == .closed } }
+
+    init(plan: CloseReviewPlan) {
+        self.plan = plan
+    }
+
+    func remove(_ target: CloseTarget) {
+        guard stage == .review else { return }
+        plan.remove(target)
+    }
+
+    func begin() -> Bool {
+        guard stage == .review, !requests.isEmpty else { return false }
+        stage = .submitting
+        return true
+    }
+
+    func setBaseline(_ reading: MonitorReading?) {
+        baseline = reading.flatMap(ComparisonSample.init)
+    }
+
+    func recordProgress(_ result: CloseResult) {
+        guard stage == .submitting, requests.contains(where: { $0.id == result.id }) else { return }
+        results[result.id] = result
+    }
+
+    func complete(_ finalResults: [CloseResult]) {
+        for result in finalResults { recordProgress(result) }
+        for request in requests where results[request.id] == nil {
+            results[request.id] = CloseResult(request: request, outcome: .failed)
+        }
+        completedAt = .now
+        stage = .completed
+    }
+
+    func reconcile(_ result: CloseResult) {
+        guard stage == .completed, results[result.id]?.outcome.isPending == true else { return }
+        results[result.id] = result
+        if result.outcome == .closed {
+            followUp = nil
+            completedAt = .now
+        }
+    }
+
+    func recordFollowUp(_ reading: MonitorReading) {
+        guard stage == .completed, hasClosedTargets, followUp == nil,
+              let completedAt, reading.date > completedAt else { return }
+        followUp = ComparisonSample(reading)
+    }
+}
+
+struct ComparisonSample {
+    let pressure: MemoryPressure
+    let usedRAM: UInt64
+
+    init?(_ reading: MonitorReading) {
+        guard let pressure = reading.pressure, let memory = reading.memoryDetails else { return nil }
+        self.pressure = pressure
+        usedRAM = memory.usedEstimate
+    }
+
+    var pressureText: String {
+        switch pressure {
+        case .normal: return "Normal"
+        case .warning: return "Yüksek"
+        case .critical: return "Kritik"
+        }
+    }
+}
+
+private enum CloseMode {
+    case closing, stopping, mixed
+
+    init(_ requests: [CloseRequest]) {
+        if requests.contains(where: { $0.target.isProcess }) {
+            self = requests.allSatisfy { $0.target.isProcess } ? .stopping : .mixed
+        } else {
+            self = .closing
+        }
+    }
+
+    func confirmationTitle(count: Int) -> String {
+        switch self {
+        case .closing: return "Kapatmayı onayla"
+        case .stopping: return count == 1 ? "Süreci durdur" : "Süreçleri durdur"
+        case .mixed: return "Kapat ve durdur"
+        }
+    }
+}
+
+struct CloseReviewSheet: View {
+    let review: CloseReview
+    let canSubmit: Bool
+    let eligibleForRetry: Set<CloseTarget>
+    let palette: ConsolePalette
+    let submit: ([CloseRequest], @escaping @MainActor @Sendable (CloseResult) -> Void) async -> [CloseResult]
+    let remove: (CloseTarget) -> Void
+    let retry: (Set<CloseTarget>) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @AccessibilityFocusState private var headingFocused: Bool
+
+    private var mode: CloseMode { CloseMode(review.requests) }
+    private var sending: Bool { review.stage == .submitting }
+
+    private var retryTargets: Set<CloseTarget> {
+        guard canSubmit else { return [] }
+        return Set(review.results.values.filter { $0.outcome.canRetry }.map(\.id)).intersection(eligibleForRetry)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 15) {
+            header
+            ViewThatFits(in: .vertical) {
+                targetList.fixedSize(horizontal: false, vertical: true)
+                ScrollView { targetList }
+            }
+            .frame(maxHeight: review.stage == .completed && review.hasClosedTargets ? 270 : 340)
+            if review.stage == .completed, review.hasClosedTargets {
+                comparison
+            }
+            footer
+        }
+        .padding(23)
+        .frame(width: 550)
+        .background(palette.paper)
+        .foregroundStyle(palette.ink)
+        .interactiveDismissDisabled(sending)
+        .onChange(of: review.stage) { _, stage in
+            if stage == .completed { headingFocused = true }
+        }
+    }
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title)
+                .font(.system(size: 21, weight: .semibold))
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityFocused($headingFocused)
+            Text(summary)
+                .font(DashboardType.body)
+                .foregroundStyle(palette.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var title: String {
+        switch (review.stage, mode) {
+        case (.review, .closing): return "Kapatılacak hedefleri gözden geçirin"
+        case (.review, .stopping): return "Durdurulacak süreçleri gözden geçirin"
+        case (.review, .mixed): return "Kapatılacak ve durdurulacak hedefleri gözden geçirin"
+        case (.submitting, .closing): return "Kapatma sonuçları bekleniyor"
+        case (.submitting, .stopping): return "Durdurma sonuçları bekleniyor"
+        case (.submitting, .mixed): return "İşlem sonuçları bekleniyor"
+        case (.completed, .closing): return "Kapatma sonuçları"
+        case (.completed, .stopping): return "Durdurma sonuçları"
+        case (.completed, .mixed): return "İşlem sonuçları"
+        }
+    }
+
+    private var summary: String {
+        switch review.stage {
+        case .review:
+            guard !review.requests.isEmpty else { return "Onaylanacak hedef kalmadı" }
+            let selected = "Listede \(review.requests.count) hedef var. Kaydedilmemiş çalışmalar ve devam eden işler etkilenebilir."
+            let signal = "Python süreçlerine SIGTERM gönderilir. Kayıt uyarısı görünmeyebilir."
+            return mode == .closing ? selected : selected + "\n" + signal
+        case .submitting:
+            return "\(review.results.count)/\(review.requests.count) hedefin sonucu alındı"
+        case .completed:
+            let pending = review.results.values.count { $0.outcome.isPending }
+            return pending == 0 ? "\(review.requests.count) hedef" : "\(review.requests.count) hedef, \(pending) sonuç bekleniyor"
+        }
+    }
+
+    private var targetList: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if !review.requests.isEmpty {
+                DashboardRule(palette: palette)
+                if review.stage == .review && !review.plan.outsideScope.isEmpty {
+                    let visible = review.requests.filter { !review.plan.outsideScope.contains($0.id) }
+                    if !visible.isEmpty {
+                        section("Geçerli görünümde", requests: visible)
+                    }
+                    section("Görünüm dışında", requests: review.requests.filter { review.plan.outsideScope.contains($0.id) })
+                } else {
+                    rows(review.requests)
+                }
+            }
+        }
+    }
+
+    private func section(_ title: String, requests: [CloseRequest]) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(title)
+                .font(DashboardType.annotation.weight(.semibold))
+                .foregroundStyle(palette.secondary)
+                .accessibilityAddTraits(.isHeader)
+                .padding(.top, 9)
+            rows(requests)
+        }
+    }
+
+    private func rows(_ requests: [CloseRequest]) -> some View {
+        ForEach(requests) { request in
+            HStack(alignment: .center, spacing: 12) {
+                targetRow(request)
+                if review.stage == .review && review.plan.outsideScope.contains(request.id) {
+                    Button("Çıkar") { remove(request.id) }
+                        .accessibilityLabel("Seçimden çıkar — \(request.name) \(request.context ?? "")")
+                }
+            }
+            .padding(.vertical, 9)
+            DashboardRule(palette: palette)
+        }
+    }
+
+    private func targetRow(_ request: CloseRequest) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(request.name)
+                    .font(DashboardType.workTitle)
+                if mode == .mixed, review.stage == .review {
+                    Spacer()
+                    Text(request.target.isProcess ? "Durdur" : "Kapat")
+                        .font(DashboardType.annotation)
+                        .foregroundStyle(palette.secondary)
+                }
+            }
+            if let group = request.displayGroup {
+                Text("\(group) grubu, \(request.name) uygulamasının tamamı")
+                    .font(DashboardType.annotation)
+                    .foregroundStyle(palette.secondary)
+            }
+            if let context = request.context {
+                Text(context)
+                    .font(DashboardType.annotation)
+                    .foregroundStyle(palette.secondary)
+            }
+            if review.stage == .review {
+                if review.plan.missing.contains(request.id) {
+                    Label("Son ölçümde listelenmiyor", systemImage: "questionmark.circle")
+                        .font(DashboardType.annotation)
+                        .foregroundStyle(palette.secondary)
+                }
+                if let caution = request.caution {
+                    Label(caution, systemImage: "exclamationmark.triangle")
+                        .font(DashboardType.body)
+                        .foregroundStyle(palette.decision)
+                }
+            } else if let result = review.results[request.id] {
+                Label(result.outcome.title(for: request.target), systemImage: result.outcome.symbol)
+                    .font(DashboardType.body.weight(.semibold))
+                    .foregroundStyle(result.outcome.needsAttention ? palette.decision : palette.ink)
+                if let detail = result.detail {
+                    Text(detail)
+                        .font(DashboardType.annotation)
+                        .foregroundStyle(palette.secondary)
+                }
+            } else {
+                Text("Sonuç bekleniyor")
+                    .font(DashboardType.annotation)
+                    .foregroundStyle(palette.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var comparison: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("İşlem sonrası ölçüm")
+                .font(DashboardType.section)
+                .accessibilityAddTraits(.isHeader)
+            if let after = review.followUp {
+                if let before = review.baseline {
+                    let delta = Int64(clamping: after.usedRAM) - Int64(clamping: before.usedRAM)
+                    Text("Bellek baskısı \(before.pressureText) → \(after.pressureText), sistem RAM farkı \(DashboardFormat.delta(delta))")
+                    Text("Diğer sistem işleri de ölçümü etkileyebilir.")
+                } else {
+                    Text("Bellek baskısı \(after.pressureText), kullanılan RAM \(DashboardFormat.memory(after.usedRAM) ?? "ölçülemedi")")
+                    Text("İşlem öncesi bellek ölçümü eksik")
+                }
+            } else {
+                Text("Sonraki tam bellek ölçümü bekleniyor")
+            }
+        }
+        .font(DashboardType.annotation)
+        .foregroundStyle(palette.secondary)
+    }
+
+    private var footer: some View {
+        HStack(spacing: 8) {
+            switch review.stage {
+            case .review:
+                if !canSubmit {
+                    Text("Güncel ve tam süreç ölçümü bekleniyor")
+                        .foregroundStyle(palette.secondary)
+                }
+                Spacer()
+                Button("Vazgeç", role: .cancel) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button(mode.confirmationTitle(count: review.requests.count), role: .destructive, action: send)
+                    .disabled(!canSubmit || review.requests.isEmpty)
+            case .submitting:
+                ProgressView(value: Double(review.results.count), total: Double(review.requests.count))
+                    .accessibilityLabel(title)
+            case .completed:
+                let eligible = retryTargets
+                if !eligible.isEmpty {
+                    Button("\(eligible.count) hedefi yeniden seç") { retry(eligible) }
+                        .help("Hedefleri seçer. Yeni işlem için tekrar onay gerekir.")
+                }
+                Spacer()
+                Button("Tamam") { dismiss() }
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .font(DashboardType.body)
+    }
+
+    private func send() {
+        guard canSubmit, review.begin() else { return }
+        Task {
+            let results = await submit(review.requests) { result in
+                review.recordProgress(result)
+            }
+            review.complete(results)
+        }
+    }
+}
+
+private extension CloseOutcome {
+    func title(for target: CloseTarget) -> String {
+        guard target.isProcess else { return title }
+        switch self {
+        case .closed: return "Durdu"
+        case .alreadyClosed: return "Zaten durmuş"
+        case .failed: return "Durdurma tamamlanmadı"
+        case .identityChanged: return "Süreç kimliği değişti"
+        default: return title
+        }
+    }
+
+    var needsAttention: Bool { self != .closed && self != .alreadyClosed }
+
+    var symbol: String {
+        switch self {
+        case .closed, .alreadyClosed: return "checkmark.circle"
+        case .pending, .processPending: return "clock"
+        case .identityChanged, .activityChanged: return "arrow.triangle.2.circlepath"
+        case .unavailable, .rejected, .failed, .stillRunning: return "exclamationmark.circle"
+        }
+    }
+}

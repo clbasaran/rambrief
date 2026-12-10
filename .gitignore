@@ -1,0 +1,8 @@
+.build/
+.swiftpm/
+.DS_Store
+/Dist/
+/.hallmark/
+/Website/
+/ANALIZ.md
+/INCELEME-2.2.md
