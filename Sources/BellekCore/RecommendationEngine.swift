@@ -77,6 +77,7 @@ public struct RecommendationEngine: Sendable {
     private func recommendation(
         for group: GroupObservation, pressure: MemoryPressure?, date: Date, quietTime: TimeInterval
     ) -> Recommendation {
+        let language = AppLanguage.current
         if let reason = group.activeReason {
             return Recommendation(.keepOpen, reason)
         }
@@ -85,8 +86,11 @@ public struct RecommendationEngine: Sendable {
         let isJob = group.kind == .simulator || group.kind == .project || group.kind == .work
         let settlingTime = group.kind == .simulator ? newSimulatorAge : newWorkAge
         if isJob, let age, (0..<settlingTime).contains(age) {
-            let start = age < 60 ? "Yeni başlatıldı" : "\(Int(age / 60)) dakika önce başlatıldı"
-            return Recommendation(.wait, "\(start), ölçümler henüz kararlı değil")
+            let minutes = Int(age / 60)
+            let start = minutes == 0
+                ? language.text("Yeni başlatıldı", "Just started")
+                : language.text("\(minutes) dakika önce başlatıldı", minutes == 1 ? "Started 1 minute ago" : "Started \(minutes) minutes ago")
+            return Recommendation(.wait, language.text("\(start), ölçümler henüz kararlı değil", "\(start). Readings are still settling"))
         }
 
         if let reason = group.uncertainty {
@@ -95,34 +99,35 @@ public struct RecommendationEngine: Sendable {
 
         if group.kind == .simulator {
             guard let age else {
-                return Recommendation(.uncertain, "Bu oturumun açılış saati doğrulanamadı")
+                return Recommendation(.uncertain, language.text("Bu oturumun açılış saati doğrulanamadı", "Could not verify when this session started"))
             }
             guard group.idleEligible else {
-                return Recommendation(.uncertain, "Cihazdaki etkin işler tam olarak doğrulanamadı")
+                return Recommendation(.uncertain, language.text("Cihazdaki etkin işler tam olarak doğrulanamadı", "Could not verify all activity on this device"))
             }
             if age >= olderSimulatorAge, pressure == .warning || pressure == .critical {
                 guard group.cpu != nil else {
-                    return Recommendation(.uncertain, "Cihazın CPU ölçümü eksik, düşük etkinlik doğrulanamadı")
+                    return Recommendation(.uncertain, language.text("Cihazın CPU ölçümü eksik, düşük etkinlik doğrulanamadı", "CPU data is incomplete, so low activity could not be verified"))
                 }
                 if quietTime >= requiredQuietTime {
-                    return Recommendation(.considerClosing, "\(Int(quietTime / 60)) dakikadır bu cihazda etkin iş belirtisi görülmedi")
+                    let minutes = Int(quietTime / 60)
+                    return Recommendation(.considerClosing, language.text("\(minutes) dakikadır bu cihazda etkin iş belirtisi görülmedi", "No active work detected on this device for \(minutes) minutes"))
                 }
                 let reason = quietTime >= 3
-                    ? "\(Int(quietTime)) saniyedir düşük etkinlik gözlendi, karar için 2 dakika gerekiyor"
-                    : "Kesintisiz düşük etkinlik gözlemi henüz 2 dakikaya ulaşmadı"
+                    ? language.text("\(Int(quietTime)) saniyedir düşük etkinlik gözlendi, karar için 2 dakika gerekiyor", "Observed low activity for \(Int(quietTime)) seconds. Two minutes are needed")
+                    : language.text("Kesintisiz düşük etkinlik gözlemi henüz 2 dakikaya ulaşmadı", "Two continuous minutes of low activity have yet to be observed")
                 return Recommendation(.uncertain, reason)
             }
         }
 
         if pressure == .normal {
-            return Recommendation(.noAction, "Sistem bellek baskısı normal")
+            return Recommendation(.noAction, language.text("Sistem bellek baskısı normal", "System memory pressure is normal"))
         }
         if pressure == nil {
-            return Recommendation(.uncertain, "Sistem bellek baskısı ölçülemedi")
+            return Recommendation(.uncertain, language.text("Sistem bellek baskısı ölçülemedi", "Could not measure system memory pressure"))
         }
         if group.kind == .system {
-            return Recommendation(.uncertain, "Bu servislerin kullanımı sistem tarafından yönetiliyor")
+            return Recommendation(.uncertain, language.text("Bu servislerin kullanımı sistem tarafından yönetiliyor", "macOS manages these services"))
         }
-        return Recommendation(.uncertain, "Bu grubun açık işlere etkisi doğrulanamadı")
+        return Recommendation(.uncertain, language.text("Bu grubun açık işlere etkisi doğrulanamadı", "Could not verify how this group affects open work"))
     }
 }

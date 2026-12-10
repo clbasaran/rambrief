@@ -20,6 +20,16 @@ struct RecommendationTests {
         #expect(result.reason.contains("2 dakika önce"))
     }
 
+    @Test func englishReadsNewDeviceAdviceInItsSelectedLanguage() {
+        let result = AppLanguage.$current.withValue(.english) {
+            var engine = RecommendationEngine()
+            return assess(simulator(age: 60), at: 0, with: &engine)
+        }
+        #expect(result.action == .wait)
+        #expect(result.reason == "Started 1 minute ago. Readings are still settling")
+        #expect(result.action.title(in: .english) == "Wait")
+    }
+
     @Test func olderSimulatorNeedsContinuousQuietSamples() {
         var engine = RecommendationEngine()
         let group = simulator(age: 15 * 3_600)

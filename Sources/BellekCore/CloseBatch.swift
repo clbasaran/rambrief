@@ -76,32 +76,36 @@ public enum CloseOutcome: String, Sendable {
         }
     }
 
-    public var title: String {
+    public var title: String { title(in: AppLanguage.current) }
+
+    public func title(in language: AppLanguage) -> String {
         switch self {
-        case .closed: "Kapandı"
-        case .alreadyClosed: "Zaten kapalı"
-        case .identityChanged: "Oturum değişti"
-        case .unavailable: "Hedef doğrulanamadı"
-        case .rejected: "İstek gönderilemedi"
-        case .pending: "Kapanış bekleniyor"
-        case .processPending: "Durdurma bekleniyor"
-        case .failed: "Kapatma tamamlanmadı"
-        case .activityChanged: "İş durumu değişti"
-        case .stillRunning: "Hedef hâlâ çalışıyor"
+        case .closed: language.text("Kapandı", "Closed")
+        case .alreadyClosed: language.text("Zaten kapalı", "Already closed")
+        case .identityChanged: language.text("Oturum değişti", "Session changed")
+        case .unavailable: language.text("Hedef doğrulanamadı", "Could not verify target")
+        case .rejected: language.text("İstek gönderilemedi", "Could not send request")
+        case .pending: language.text("Kapanış bekleniyor", "Waiting for closure")
+        case .processPending: language.text("Durdurma bekleniyor", "Waiting for process to stop")
+        case .failed: language.text("Kapatma tamamlanmadı", "Could not close target")
+        case .activityChanged: language.text("İş durumu değişti", "Activity changed")
+        case .stillRunning: language.text("Hedef hâlâ çalışıyor", "Target is still running")
         }
     }
 
-    public var detail: String? {
+    public var detail: String? { detail(in: AppLanguage.current) }
+
+    public func detail(in language: AppLanguage) -> String? {
         switch self {
         case .closed, .alreadyClosed: nil
-        case .identityChanged: "Listeden yeni oturumu seçip yeniden onaylayın"
-        case .unavailable: "Güncel ölçümden sonra hedefi yeniden seçin"
-        case .rejected: "macOS kapatma isteğini kabul etmedi"
-        case .pending: "Kapanış henüz doğrulanmadı"
-        case .processPending: "Durdurma isteği gönderildi. Süreç henüz sonlanmadı."
-        case .failed: "Hedefin durumunu kontrol edip yeniden deneyebilirsiniz"
-        case .activityChanged: "Son gözlem değişti. Güncel gerekçeyi okuyup yeniden onaylayın."
-        case .stillRunning: "Hedefin durumunu inceleyip yeniden onaylayabilirsiniz"
+        case .identityChanged: language.text("Listeden yeni oturumu seçip yeniden onaylayın", "Select the new session and confirm again")
+        case .unavailable: language.text("Güncel ölçümden sonra hedefi yeniden seçin", "Select the target again after the next reading")
+        case .rejected: language.text("macOS kapatma isteğini kabul etmedi", "macOS rejected the close request")
+        case .pending: language.text("Kapanış henüz doğrulanmadı", "Closure is still unconfirmed")
+        case .processPending: language.text("Durdurma isteği gönderildi. Süreç henüz sonlanmadı.", "The stop request was sent. The process is still running.")
+        case .failed: language.text("Hedefin durumunu kontrol edip yeniden deneyebilirsiniz", "Check the target’s status and try again")
+        case .activityChanged: language.text("Son gözlem değişti. Güncel gerekçeyi okuyup yeniden onaylayın.", "Activity changed. Review the latest reason and confirm again.")
+        case .stillRunning: language.text("Hedefin durumunu inceleyip yeniden onaylayabilirsiniz", "Review the target’s status before confirming again")
         }
     }
 }
@@ -111,13 +115,15 @@ public struct CloseResult: Identifiable, Sendable {
     public let request: CloseRequest
     public let outcome: CloseOutcome
 
-    public var detail: String? {
+    public var detail: String? { detail(in: AppLanguage.current) }
+
+    public func detail(in language: AppLanguage) -> String? {
         if outcome == .pending {
             return request.target.isSimulator
-                ? "Simülatör oturumunun kapanması bekleniyor"
-                : "Uygulamanın kayıt veya onay penceresini kontrol edin"
+                ? language.text("Simülatör oturumunun kapanması bekleniyor", "Waiting for the simulator session to close")
+                : language.text("Uygulamanın kayıt veya onay penceresini kontrol edin", "Check the app for a save or confirmation dialog")
         }
-        return outcome.detail
+        return outcome.detail(in: language)
     }
 
     public init(request: CloseRequest, outcome: CloseOutcome) {

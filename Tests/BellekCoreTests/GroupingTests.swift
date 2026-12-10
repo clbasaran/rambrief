@@ -184,6 +184,20 @@ struct GroupingTests {
         #expect(before.activeReason == after.activeReason)
         #expect(before.activityIdentity != after.activityIdentity)
         #expect(before.memberIdentities?.count == 3)
+
+        let translated = AppLanguage.$current.withValue(.english) {
+            group([host, cli, oldBuild], quittableApplications: [84]).first { $0.id == before.id }
+        }
+        let english = try #require(translated)
+        #expect(english.name == before.name)
+        #expect(english.closeTarget == before.closeTarget)
+        #expect(english.activeReason == "An Xcode build is in progress")
+        #expect(english.members.contains { $0.name == "Interface and helpers" })
+        let englishRequest = try #require(AssessedGroup(group: english, recommendation: Recommendation(.keepOpen, english.activeReason ?? "")).closeRequest)
+        let updatedRequest = try #require(AssessedGroup(group: after, recommendation: Recommendation(.keepOpen, after.activeReason ?? "")).closeRequest)
+        #expect(englishRequest.caution?.contains("all ChatGPT windows") == true)
+        #expect(CloseBatch.validationFailure(for: englishRequest, current: [request]) == nil)
+        #expect(CloseBatch.validationFailure(for: englishRequest, current: [updatedRequest]) == .activityChanged)
     }
 
     @Test func applicationCloseTargetsRequireVerifiedRunningAppRoot() throws {

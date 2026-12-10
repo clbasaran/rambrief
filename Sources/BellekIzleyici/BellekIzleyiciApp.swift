@@ -5,29 +5,45 @@ import SwiftUI
 @main
 struct BellekIzleyiciApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    @AppStorage("InterfaceLanguage") private var language: AppLanguage = .turkish
 
     var body: some Scene {
         Window(windowTitle, id: "ram-brief") {
-            #if DEBUG
-            if ControlledPreview.enabled {
-                ControlledPreviewWindow()
-                    .preferredColorScheme(ControlledPreview.light ? .light : .dark)
-                    .frame(minWidth: 740, minHeight: 520)
-            } else {
+            Group {
+                #if DEBUG
+                if ControlledPreview.enabled {
+                    ControlledPreviewWindow(language: language)
+                        .preferredColorScheme(ControlledPreview.light ? .light : .dark)
+                        .frame(minWidth: 740, minHeight: 520)
+                } else {
+                    MonitorWindow()
+                }
+                #else
                 MonitorWindow()
+                #endif
             }
-            #else
-            MonitorWindow()
-            #endif
+            .environment(\.appLanguage, language)
+            .environment(\.locale, language.locale)
         }
         .defaultSize(width: 960, height: 750)
         .windowResizability(.contentMinSize)
-        .commands { DashboardCommands() }
+        .commands {
+            DashboardCommands(language: language)
+            CommandMenu(language.text("Dil", "Language")) {
+                Picker(language.text("Arayüz dili", "Interface language"), selection: $language) {
+                    Text("Türkçe").tag(AppLanguage.turkish)
+                    Text("English").tag(AppLanguage.english)
+                }
+                .pickerStyle(.inline)
+            }
+        }
     }
 
     private var windowTitle: String {
         #if DEBUG
-        if ControlledPreview.enabled { return "\(ProductIdentity.name) (kontrollü örnek)" }
+        if ControlledPreview.enabled {
+            return language.text("\(ProductIdentity.name) (kontrollü örnek)", "\(ProductIdentity.name) (sample preview)")
+        }
         #endif
         return ProductIdentity.name
     }
@@ -50,6 +66,7 @@ private final class MonitorModel {
     @ObservationIgnored private var closingGroups = false
 
     private(set) var reading: MonitorReading?
+    private(set) var readingLanguage: AppLanguage?
     private(set) var monitoringState: MonitoringState = .refreshing
     private(set) var generation = UUID()
     private(set) var projectPaths: [String]
@@ -80,7 +97,7 @@ private final class MonitorModel {
         generation = UUID()
     }
 
-    func monitor(_ token: UUID) async {
+    func monitor(_ token: UUID, language: AppLanguage) async {
         guard (isVisible || reading == nil), isAwake, generation == token, !Task.isCancelled else { return }
 
         await service.reset(for: token)
@@ -88,10 +105,11 @@ private final class MonitorModel {
             let start = ContinuousClock.now
             let eligibleApps = NativeCloseDriver.availableApplicationPIDs()
             if let sample = await service.read(
-                projectPaths: projectPaths, quittableApplications: eligibleApps, for: token
+                projectPaths: projectPaths, quittableApplications: eligibleApps, for: token, language: language
             ),
                generation == token, !Task.isCancelled {
                 reading = sample
+                readingLanguage = language
                 monitoringState = isVisible ? .live : .paused
                 if isVisible { watchFreshness(for: token) }
             }
@@ -119,19 +137,19 @@ private final class MonitorModel {
     }
 
     func closeGroups(
-        _ confirmed: [CloseRequest], onResult: @escaping @MainActor @Sendable (CloseResult) -> Void
+        _ confirmed: [CloseRequest], onResult: @escaping @MainActor @Sendable (CloseResult) -> Void, language: AppLanguage
     ) async -> [CloseResult] {
         guard !closingGroups else {
             return confirmed.map { CloseResult(request: $0, outcome: .rejected) }
         }
-        guard monitoringState == .live, reading != nil else {
+        guard monitoringState == .live, readingLanguage == language else {
             return confirmed.map { CloseResult(request: $0, outcome: .unavailable) }
         }
         closingGroups = true
         defer { closingGroups = false }
         let driver = closeDriver
         let current: @Sendable () async -> [CloseRequest]? = { [weak self] in
-            await self?.freshCloseRequests()
+            await self?.freshCloseRequests(language: language)
         }
         return await CloseBatch.execute(confirmed, current: current, onResult: { result in
             await onResult(result)
@@ -142,10 +160,10 @@ private final class MonitorModel {
         }
     }
 
-    private func freshCloseRequests() async -> [CloseRequest]? {
+    private func freshCloseRequests(language: AppLanguage) async -> [CloseRequest]? {
         guard isAwake, !Task.isCancelled else { return nil }
         let request = await service.freshCloseRequests(
-            projectPaths: projectPaths, quittableApplications: NativeCloseDriver.availableApplicationPIDs()
+            projectPaths: projectPaths, quittableApplications: NativeCloseDriver.availableApplicationPIDs(), language: language
         )
         return isAwake && !Task.isCancelled ? request : nil
     }
@@ -154,11 +172,14 @@ private final class MonitorModel {
         await closeDriver.checkPending(target)
     }
 
-    func addProject() {
+    func addProject(language: AppLanguage) {
         let picker = NSOpenPanel()
-        picker.title = "Proje klasörü seçin"
-        picker.message = "Klasör yolu yalnızca bu Mac’te saklanır ve süreçleri projeyle eşleştirmek için kullanılır"
-        picker.prompt = "Ekle"
+        picker.title = language.text("Proje klasörü seçin", "Choose a project folder")
+        picker.message = language.text(
+            "Klasör yolu yalnızca bu Mac’te saklanır ve süreçleri projeyle eşleştirmek için kullanılır",
+            "RAM Brief stores this folder path on this Mac to match processes to the project."
+        )
+        picker.prompt = language.text("Ekle", "Add")
         picker.canChooseFiles = false
         picker.canChooseDirectories = true
         picker.allowsMultipleSelection = false
@@ -183,17 +204,22 @@ private final class MonitorModel {
 
 private struct MonitorWindow: View {
     @State private var model = MonitorModel()
+    @Environment(\.appLanguage) private var language
 
     var body: some View {
-        let token = model.generation
+        let task = MonitorTaskID(generation: model.generation, language: language)
+        let state = model.monitoringState == .live && model.readingLanguage != language
+            ? .refreshing : model.monitoringState
         Dashboard(
             reading: model.reading, projectNames: model.projectNames,
-            addProject: model.addProject, removeProject: model.removeProject(at:),
-            monitoringState: model.monitoringState, closeGroups: model.closeGroups, checkPending: model.checkPending
+            addProject: { model.addProject(language: language) }, removeProject: model.removeProject(at:),
+            monitoringState: state,
+            closeGroups: { confirmed, onResult in await model.closeGroups(confirmed, onResult: onResult, language: language) },
+            checkPending: model.checkPending
         )
         .frame(minWidth: 740, minHeight: 520)
         .background(WindowObservation(onVisibility: model.setVisible))
-        .task(id: token) { await model.monitor(token) }
+        .task(id: task) { await model.monitor(task.generation, language: task.language) }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)) { _ in
             model.setAwake(false)
         }
@@ -201,6 +227,11 @@ private struct MonitorWindow: View {
             model.setAwake(true)
         }
     }
+}
+
+private struct MonitorTaskID: Equatable {
+    let generation: UUID
+    let language: AppLanguage
 }
 
 private struct WindowObservation: NSViewRepresentable {

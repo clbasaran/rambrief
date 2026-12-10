@@ -1,6 +1,7 @@
 // Hallmark · v2.0.0 · redesign: full · scope: app · warm paper and sage · light + dark
 // Critique: status and work reasons lead; a quiet trace gives the status a time dimension.
 // Native SwiftUI tokens and system type; release uses live readings, separate debug fixtures are labelled.
+import BellekCore
 import SwiftUI
 
 struct ConsolePalette {
@@ -73,7 +74,6 @@ struct DashboardRule: View {
 }
 
 enum DashboardFormat {
-    static let locale = Locale(identifier: "tr_TR")
     private static let mebibyte = 1_048_576.0
     private static let gibibyte = 1_073_741_824.0
 
@@ -90,68 +90,77 @@ enum DashboardFormat {
         }
     }
 
-    static func memory(_ bytes: UInt64?) -> String? {
+    static func memory(_ bytes: UInt64?, language: AppLanguage = .turkish) -> String? {
         guard let bytes else { return nil }
         if bytes == 0 { return "0 MB" }
         let value = Double(bytes)
         if value >= gibibyte {
-            return valueText(value / gibibyte, fractionDigits: 0...2) + " GB"
+            return valueText(value / gibibyte, fractionDigits: 0...2, language: language) + " GB"
         }
         if value < mebibyte { return "< 1 MB" }
-        return valueText(value / mebibyte, fractionDigits: 0...0) + " MB"
+        return valueText(value / mebibyte, fractionDigits: 0...0, language: language) + " MB"
     }
 
-    static func cpu(_ cpu: Double?) -> String? {
+    static func cpu(_ cpu: Double?, language: AppLanguage = .turkish) -> String? {
         guard let cpu, cpu.isFinite, cpu >= 0 else { return nil }
-        return (cpu / 100).formatted(.percent.precision(.fractionLength(0...1)).locale(locale))
+        return (cpu / 100).formatted(.percent.precision(.fractionLength(0...1)).locale(language.locale))
     }
 
-    static func capacity(used: UInt64, physical: UInt64) -> String {
-        let usedGB = valueText(Double(used) / gibibyte, fractionDigits: 0...1)
-        let physicalGB = valueText(Double(physical) / gibibyte, fractionDigits: 0...1)
+    static func capacity(used: UInt64, physical: UInt64, language: AppLanguage = .turkish) -> String {
+        let usedGB = valueText(Double(used) / gibibyte, fractionDigits: 0...1, language: language)
+        let physicalGB = valueText(Double(physical) / gibibyte, fractionDigits: 0...1, language: language)
         return "\(usedGB) / \(physicalGB) GB"
     }
 
-    static func delta(_ bytes: Int64) -> String {
+    static func delta(_ bytes: Int64, language: AppLanguage = .turkish) -> String {
         let sign = bytes == 0 ? "" : bytes > 0 ? "+" : "−"
-        return sign + (memory(bytes.magnitude) ?? "—")
+        return sign + (memory(bytes.magnitude, language: language) ?? "—")
     }
 
-    static func span(_ seconds: TimeInterval) -> String {
+    static func span(_ seconds: TimeInterval, language: AppLanguage = .turkish) -> String {
         let elapsed = max(1, Int(seconds.rounded()))
-        if elapsed < 60 { return "\(elapsed) sn" }
+        if elapsed < 60 { return language.text("\(elapsed) sn", "\(elapsed) sec") }
         let minutes = elapsed / 60
         let remainder = elapsed % 60
-        return remainder == 0 ? "\(minutes) dk" : "\(minutes) dk \(remainder) sn"
+        return remainder == 0
+            ? language.text("\(minutes) dk", "\(minutes) min")
+            : language.text("\(minutes) dk \(remainder) sn", "\(minutes) min \(remainder) sec")
     }
 
-    static func time(_ date: Date) -> String {
-        date.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits).second(.twoDigits).locale(locale))
+    static func time(_ date: Date, language: AppLanguage = .turkish) -> String {
+        date.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits).second(.twoDigits).locale(language.locale))
     }
 
-    static func historyStart(_ seconds: TimeInterval) -> String {
+    static func historyStart(_ seconds: TimeInterval, language: AppLanguage = .turkish) -> String {
         let elapsed = max(1, Int(seconds.rounded()))
-        return elapsed >= 60 ? "\(elapsed / 60) dk önce" : "\(elapsed) sn önce"
+        return elapsed >= 60
+            ? language.text("\(elapsed / 60) dk önce", "\(elapsed / 60) min ago")
+            : language.text("\(elapsed) sn önce", "\(elapsed) sec ago")
     }
 
-    static func uptime(started: Date, sampled: Date) -> String? {
+    static func uptime(started: Date, sampled: Date, language: AppLanguage = .turkish) -> String? {
         let interval = sampled.timeIntervalSince(started)
         guard interval >= 0 else { return nil }
         let minutes = Int(interval / 60)
         let hours = minutes / 60
         if hours >= 24 {
+            let days = hours / 24
             let remaining = hours % 24
-            return remaining == 0 ? "\(hours / 24) gündür açık" : "\(hours / 24) gün \(remaining) sa açık"
+            return remaining == 0
+                ? language.text("\(days) gündür açık", "Open for \(days) d")
+                : language.text("\(days) gün \(remaining) sa açık", "Open for \(days) d \(remaining) hr")
         }
         if hours >= 1 {
             let remaining = minutes % 60
-            return remaining == 0 ? "\(hours) saattir açık" : "\(hours) sa \(remaining) dk açık"
+            return remaining == 0
+                ? language.text("\(hours) saattir açık", "Open for \(hours) hr")
+                : language.text("\(hours) sa \(remaining) dk açık", "Open for \(hours) hr \(remaining) min")
         }
-        if minutes >= 1 { return "\(minutes) dk açık" }
-        return "1 dakikadan kısa süredir açık"
+        if minutes >= 1 { return language.text("\(minutes) dk açık", "Open for \(minutes) min") }
+        return language.text("1 dakikadan kısa süredir açık", "Open for less than 1 min")
     }
 
-    private static func valueText(_ value: Double, fractionDigits: ClosedRange<Int>) -> String {
-        value.formatted(.number.precision(.fractionLength(fractionDigits)).locale(locale))
+    private static func valueText(_ value: Double, fractionDigits: ClosedRange<Int>, language: AppLanguage) -> String {
+        value.formatted(.number.precision(.fractionLength(fractionDigits)).locale(language.locale))
     }
 }

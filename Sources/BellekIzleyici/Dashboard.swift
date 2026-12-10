@@ -12,6 +12,7 @@ struct Dashboard: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.appLanguage) private var language
     @FocusState private var searchFocused: Bool
     @State private var query = ""
     @State private var order: GroupOrder = .memory
@@ -61,7 +62,7 @@ struct Dashboard: View {
         }
         .background(palette.paper)
         .foregroundStyle(palette.ink)
-        .environment(\.locale, DashboardFormat.locale)
+        .environment(\.locale, language.locale)
         .frame(minWidth: 740, minHeight: 500)
         .focusedSceneValue(\.dashboardSearch) { searchFocused = true }
         .sheet(item: $closeReview) { review in
@@ -77,14 +78,17 @@ struct Dashboard: View {
             guard currentProcessList, let reading else { return }
             lastCloseReview?.recordFollowUp(reading)
         }
+        .onChange(of: language) { _, _ in
+            if closeReview?.stage == .review { closeReview = nil }
+        }
     }
 
     private var availableCloseRequests: [CloseRequest] {
-        (reading?.groups ?? []).compactMap(\.closeRequest).filter { pendingClose[$0.id] == nil }
+        (reading?.groups ?? []).compactMap { $0.closeRequest(in: language) }.filter { pendingClose[$0.id] == nil }
     }
 
     private var matchingCloseRequests: [CloseRequest] {
-        visibleGroups.compactMap(\.closeRequest).filter { pendingClose[$0.id] == nil }
+        visibleGroups.compactMap { $0.closeRequest(in: language) }.filter { pendingClose[$0.id] == nil }
     }
 
     private var canSelectForClosure: Bool {
@@ -107,15 +111,15 @@ struct Dashboard: View {
                         .font(DashboardType.body.weight(.medium))
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 8)
-                    Button("Tümünü seç") {
+                    Button(language.text("Tümünü seç", "Select all")) {
                         selectedForClosure = CloseReviewPlan.selection(from: matching)
                     }
                     .disabled(!canSelectForClosure || visible.isEmpty || selected == visible)
-                    .help("Geçerli arama ve süzgeçle eşleşen tüm uygun hedefleri seç")
-                    Button("Seçimi temizle") { selectedForClosure.removeAll() }
+                    .help(language.text("Geçerli arama ve süzgeçle eşleşen tüm uygun hedefleri seç", "Select all eligible targets in the current search and filter"))
+                    Button(language.text("Seçimi temizle", "Clear selection")) { selectedForClosure.removeAll() }
                         .disabled(selectedForClosure.isEmpty || closeRunning)
                     Button(action: reviewClosure) {
-                        Text("Seçimi gözden geçir")
+                        Text(language.text("Seçimi gözden geçir", "Review selection"))
                             .foregroundStyle(canReview ? palette.actionInk : palette.secondary)
                     }
                     .buttonStyle(.borderedProminent)
@@ -126,19 +130,19 @@ struct Dashboard: View {
                 if (currentProcessList && !skipped.isEmpty) || lastCloseReview != nil || !pendingClose.isEmpty {
                     HStack(spacing: 8) {
                         if currentProcessList, !skipped.isEmpty {
-                            Button("\(skipped.count) satır seçilemez") { showUnavailable.toggle() }
+                            Button(language.text("\(skipped.count) satır seçilemez", "Unavailable rows (\(skipped.count))")) { showUnavailable.toggle() }
                                 .buttonStyle(.link)
                                 .popover(isPresented: $showUnavailable, arrowEdge: .bottom) {
                                     unavailableSummary(reasons: reasons)
                                 }
                         }
                         if !pendingClose.isEmpty {
-                            Text("\(pendingClose.count) hedefin sonucu bekleniyor")
+                            Text(language.text("\(pendingClose.count) hedefin sonucu bekleniyor", "Pending results (\(pendingClose.count))"))
                                 .foregroundStyle(palette.secondary)
                         }
                         Spacer(minLength: 0)
                         if let lastCloseReview {
-                            Button("Son işlem sonuçları") { closeReview = lastCloseReview }
+                            Button(language.text("Son işlem sonuçları", "Last action results")) { closeReview = lastCloseReview }
                                 .buttonStyle(.link)
                                 .disabled(closeRunning)
                         }
@@ -155,14 +159,20 @@ struct Dashboard: View {
     }
 
     private func selectionSummary(hidden: Int, available: Int) -> String {
-        if hidden > 0 { return "\(selectedForClosure.count) seçili, \(hidden) tanesi görünüm dışında" }
-        if selectedForClosure.isEmpty { return "\(available) uygun hedef" }
-        return "\(selectedForClosure.count) seçili"
+        let selected = selectedForClosure.count
+        if hidden > 0 {
+            return language.text("\(selected) seçili, \(hidden) tanesi görünüm dışında", "\(selected) selected, \(hidden) outside this view")
+        }
+        if selected == 0 {
+            return language.text("\(available) uygun hedef", available == 1 ? "1 eligible target" : "\(available) eligible targets")
+        }
+        return language.text("\(selected) seçili", "\(selected) selected")
     }
 
     private func unavailableSummary(reasons: [String: Int]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Toplu seçime alınmayan satırlar").font(DashboardType.section)
+            Text(language.text("Toplu seçime alınmayan satırlar", "Rows excluded from bulk selection"))
+                .font(DashboardType.section)
             ViewThatFits(in: .vertical) {
                 unavailableReasons(reasons)
                 ScrollView { unavailableReasons(reasons) }
@@ -176,7 +186,9 @@ struct Dashboard: View {
     private func unavailableReasons(_ reasons: [String: Int]) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             ForEach(reasons.keys.sorted(), id: \.self) { reason in
-                Text("\(reasons[reason] ?? 0) satır — \(reason)")
+                let count = reasons[reason] ?? 0
+                let rows = count == 1 ? "1 row" : "\(count) rows"
+                Text(language.text("\(count) satır — \(reason)", "\(rows) — \(reason)"))
                     .foregroundStyle(palette.secondary)
             }
         }
@@ -184,16 +196,16 @@ struct Dashboard: View {
     }
 
     private func closeUnavailableReason(for item: AssessedGroup) -> String? {
-        if let request = item.closeRequest {
-            return pendingClose[request.id] == nil ? nil : "Önceki işlem bekliyor"
+        if let request = item.closeRequest(in: language) {
+            return pendingClose[request.id] == nil ? nil : language.text("Önceki işlem bekliyor", "Previous action is still pending")
         }
-        return item.group.closeUnavailableReason ?? "Bu grup için işlem hedefi doğrulanamadı"
+        return item.group.closeUnavailableReason ?? language.text("Bu grup için işlem hedefi doğrulanamadı", "No verified action target for this group")
     }
 
     private func closeControl(for item: AssessedGroup) -> WorkCloseControl? {
         guard closeGroups != nil else { return nil }
         if let reason = closeUnavailableReason(for: item) { return WorkCloseControl(unavailableReason: reason) }
-        guard let request = item.closeRequest else { return nil }
+        guard let request = item.closeRequest(in: language) else { return nil }
         let identity = [request.displayGroup, request.name, request.context].compactMap { $0 }.joined(separator: ", ")
         return WorkCloseControl(selection: Binding(
             get: { selectedForClosure[request.id] != nil },
@@ -261,26 +273,26 @@ struct Dashboard: View {
     private var controls: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 12) {
-                Text("İş grupları")
+                Text(language.text("İş grupları", "Work groups"))
                     .font(DashboardType.section)
                     .accessibilityAddTraits(.isHeader)
                     .fixedSize()
                 Spacer(minLength: 6)
                 searchField
                 Menu {
-                    Picker("Sırala", selection: $order) {
+                    Picker(language.text("Sırala", "Sort"), selection: $order) {
                         ForEach(GroupOrder.allCases) { choice in
-                            Text(choice.label).tag(choice)
+                            Text(choice.label(in: language)).tag(choice)
                         }
                     }
                 } label: {
-                    Label(order.label, systemImage: "arrow.down")
+                    Label(order.label(in: language), systemImage: "arrow.down")
                         .fixedSize()
                 }
-                .accessibilityLabel("Sırala")
-                .accessibilityValue(order.label)
+                .accessibilityLabel(language.text("Sırala", "Sort"))
+                .accessibilityValue(order.label(in: language))
                 .fixedSize()
-                .help("İş gruplarını en yüksek değerden başlayarak sırala")
+                .help(language.text("İş gruplarını en yüksek değerden başlayarak sırala", "Sort work groups from highest to lowest"))
                 projectMenu
             }
             .controlSize(.large)
@@ -290,7 +302,7 @@ struct Dashboard: View {
                 .padding(.bottom, 7)
             if order == .growth, live, !visibleGroups.isEmpty,
                !visibleGroups.contains(where: { $0.memoryChange?.basis == .comparable }) {
-                Text("RAM değişimi için en az 15 sn kesintisiz ve tam ölçüm gerekiyor")
+                Text(language.text("RAM değişimi için en az 15 sn kesintisiz ve tam ölçüm gerekiyor", "RAM change needs at least 15 seconds of complete, uninterrupted measurements"))
                     .foregroundStyle(palette.secondary)
                     .padding(.bottom, 6)
             }
@@ -307,18 +319,18 @@ struct Dashboard: View {
                 processListNotice
                 Spacer(minLength: 2)
                 if holdingOrder {
-                    Label("Sıra sabit", systemImage: "pause")
+                    Label(language.text("Sıra sabit", "Order held"), systemImage: "pause")
                         .fixedSize()
-                    Button("Sırayı güncelle") { rankedIDs = sortedIDs }
+                    Button(language.text("Sırayı güncelle", "Refresh order")) { rankedIDs = sortedIDs }
                         .disabled(!orderIsDeferred)
                         .fixedSize()
                 }
                 HStack(spacing: DashboardLayout.metricGap) {
-                    Text("Yaklaşık RAM")
+                    Text(language.text("Yaklaşık RAM", "Approx. RAM"))
                         .frame(width: DashboardLayout.memoryColumn, alignment: .trailing)
                     VStack(alignment: .trailing, spacing: 0) {
                         Text("CPU")
-                        Text("%100 = 1 çekirdek")
+                        Text(language.text("%100 = 1 çekirdek", "100% = 1 core"))
                             .font(DashboardType.badge)
                             .lineLimit(1)
                             .minimumScaleFactor(0.85)
@@ -339,10 +351,11 @@ struct Dashboard: View {
 
     private var decisionPicker: some View {
         let measuredGroups = searchedGroups
-        return Picker("Öneriye göre süz", selection: $scope) {
+        return Picker(language.text("Öneriye göre süz", "Filter by recommendation"), selection: $scope) {
             ForEach(DecisionScope.allCases) { choice in
                 let count = measuredGroups.count { choice.includes($0) }
-                Text(live && reading != nil && choice != .all ? "\(choice.title) (\(count))" : choice.title)
+                let title = choice.title(in: language)
+                Text(live && reading != nil && choice != .all ? "\(title) (\(count))" : title)
                     .tag(choice)
             }
         }
@@ -356,11 +369,21 @@ struct Dashboard: View {
     private var processListNotice: some View {
         if let list = reading?.processList {
             let coverage = list.coverage
-            let prior = list.groupsSampledAt.map { ", gösterilen liste \(DashboardFormat.time($0)) ölçümünden" } ?? ""
+            let prior = list.groupsSampledAt.map {
+                let time = DashboardFormat.time($0, language: language)
+                return language.text(", gösterilen liste \(time) ölçümünden", ", showing the list sampled at \(time)")
+            } ?? ""
+            let total = coverage.total
+            let processes = total == 1 ? "1 process" : "\(total) processes"
             let message: String = switch list.status {
-            case .complete: "\(coverage.total) süreç görüldü, RAM ölçümü \(coverage.ramMeasured)/\(coverage.total)"
-            case .partial: "Süreç listesi eksik, \(coverage.total) kayıt okunabildi\(prior)"
-            case .unavailable: "Süreç listesi okunamadı\(prior)"
+            case .complete:
+                language.text("\(total) süreç görüldü, RAM ölçümü \(coverage.ramMeasured)/\(total)",
+                              "\(processes) found, RAM measured for \(coverage.ramMeasured)/\(total)")
+            case .partial:
+                language.text("Süreç listesi eksik, \(total) kayıt okunabildi\(prior)",
+                              "Incomplete process list, \(processes) found\(prior)")
+            case .unavailable:
+                language.text("Süreç listesi okunamadı\(prior)", "Process list unavailable\(prior)")
             }
             Label(message, systemImage: list.status == .complete ? "checkmark.circle" : "info.circle")
                 .font(DashboardType.annotation)
@@ -374,9 +397,9 @@ struct Dashboard: View {
         if let status = reading?.simulatorInventoryStatus, status != .current {
             let message: String = switch status {
             case .current: ""
-            case .refreshing: "Simülatör envanteri doğrulanıyor"
-            case .stale: "Simülatörlerde son doğrulanan envanter gösteriliyor"
-            case .unavailable: "Simülatör envanteri okunamadı"
+            case .refreshing: language.text("Simülatör envanteri doğrulanıyor", "Verifying the simulator list")
+            case .stale: language.text("Simülatörlerde son doğrulanan envanter gösteriliyor", "Showing the last verified simulator list")
+            case .unavailable: language.text("Simülatör envanteri okunamadı", "Simulator list unavailable")
             }
             DashboardRule(palette: palette)
             Label(message, systemImage: "info.circle")
@@ -397,7 +420,7 @@ struct Dashboard: View {
                 .accessibilityHidden(true)
             ZStack(alignment: .leading) {
                 if query.isEmpty {
-                    Text("İş veya proje ara")
+                    Text(language.text("İş veya proje ara", "Search work or projects"))
                         .foregroundStyle(palette.secondary)
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
@@ -405,8 +428,8 @@ struct Dashboard: View {
                 TextField("", text: $query)
                     .textFieldStyle(.plain)
                     .focused($searchFocused)
-                    .accessibilityLabel("İş gruplarında ara")
-                    .help("Grup, doğrulanmış proje ve iş adlarında ara")
+                    .accessibilityLabel(language.text("İş gruplarında ara", "Find in work groups"))
+                    .help(language.text("Grup, doğrulanmış proje ve iş adlarında ara", "Search group names, projects, jobs or process IDs"))
             }
             if !query.isEmpty {
                 Button {
@@ -417,7 +440,7 @@ struct Dashboard: View {
                         .foregroundStyle(palette.secondary)
                 }
                 .buttonStyle(.borderless)
-                .accessibilityLabel("Aramayı temizle")
+                .accessibilityLabel(language.text("Aramayı temizle", "Clear search"))
             }
         }
         .padding(.horizontal, 9)
@@ -433,21 +456,22 @@ struct Dashboard: View {
 
     private var projectMenu: some View {
         Menu {
-            Button("Proje klasörü ekle", systemImage: "plus", action: addProject)
+            Button(language.text("Proje klasörü ekle", "Add project folder"), systemImage: "plus", action: addProject)
             if !projectNames.isEmpty {
                 Divider()
                 ForEach(projectNames.indices, id: \.self) { index in
-                    Button("\(projectNames[index]) klasörünü kaldır", systemImage: "minus") {
+                    let name = projectNames[index]
+                    Button(language.text("\(name) klasörünü kaldır", "Remove \(name)"), systemImage: "minus") {
                         removeProject(index)
                     }
                 }
             }
         } label: {
-            Label("Proje klasörleri", systemImage: "folder.badge.plus")
+            Label(language.text("Proje klasörleri", "Project folders"), systemImage: "folder.badge.plus")
                 .fixedSize()
         }
-        .accessibilityLabel("Proje klasörleri")
-        .help("İzlenecek proje klasörleri")
+        .accessibilityLabel(language.text("Proje klasörleri", "Project folders"))
+        .help(language.text("İzlenecek proje klasörleri", "Project folders to monitor"))
         .fixedSize()
     }
 
@@ -457,7 +481,7 @@ struct Dashboard: View {
     }
 
     private var visibleGroups: [AssessedGroup] {
-        searchedGroups.filter { scope.includes($0) }.sorted(by: order.precedes)
+        searchedGroups.filter { scope.includes($0) }.sorted { order.precedes($0, $1, in: language) }
     }
 
     private func matches(_ group: GroupObservation, term: String) -> Bool {
@@ -473,14 +497,14 @@ struct Dashboard: View {
             break
         }
         return labels.contains {
-            $0.range(of: term, options: [.caseInsensitive, .diacriticInsensitive], locale: DashboardFormat.locale) != nil
+            $0.range(of: term, options: [.caseInsensitive, .diacriticInsensitive], locale: language.locale) != nil
         }
     }
 
     private func preservingOrder(in groups: [AssessedGroup], ids: Set<String>) -> Bool {
         awayFromTop || !expanded.isDisjoint(with: ids) || focusedGroup.map(ids.contains) == true
             || (!selectedForClosure.isEmpty && groups.contains { item in
-                item.closeRequest.map { selectedForClosure[$0.id] != nil } == true
+                item.closeRequest(in: language).map { selectedForClosure[$0.id] != nil } == true
             })
     }
 
@@ -553,7 +577,7 @@ struct Dashboard: View {
             .onChange(of: query) { _, _ in resetRanking(sortedIDs, proxy: proxy) }
             .onChange(of: order) { _, _ in resetRanking(sortedIDs, proxy: proxy) }
             .onChange(of: scope) { _, _ in resetRanking(sortedIDs, proxy: proxy) }
-            .accessibilityLabel("İş grupları")
+            .accessibilityLabel(language.text("İş grupları", "Work groups"))
         }
     }
 
@@ -573,7 +597,7 @@ struct Dashboard: View {
             Text(emptyTitle)
                 .font(DashboardType.section)
             if reading != nil, scope != .all || !query.isEmpty {
-                Button("Süzgeçleri temizle") {
+                Button(language.text("Süzgeçleri temizle", "Clear filters")) {
                     scope = .all
                     query = ""
                 }
@@ -585,12 +609,13 @@ struct Dashboard: View {
     }
 
     private var emptyTitle: String {
-        if reading == nil { return "İlk süreç ölçümü bekleniyor" }
-        if !query.isEmpty { return "Aramayla eşleşen iş grubu bulunamadı" }
+        if reading == nil { return language.text("İlk süreç ölçümü bekleniyor", "Waiting for the first process sample") }
+        if !query.isEmpty { return language.text("Aramayla eşleşen iş grubu bulunamadı", "No work groups match your search") }
         if scope != .all {
-            return live ? scope.emptyTitle : "Son ölçümde bu süzgeçle eşleşen iş yok"
+            return live ? scope.emptyTitle(in: language)
+                : language.text("Son ölçümde bu süzgeçle eşleşen iş yok", "No work groups matched this filter in the last sample")
         }
-        return "İş grubu okunamadı"
+        return language.text("İş grubu okunamadı", "Work groups unavailable")
     }
 }
 
@@ -616,11 +641,12 @@ private extension FocusedValues {
 }
 
 struct DashboardCommands: Commands {
+    var language: AppLanguage = .turkish
     @FocusedValue(\.dashboardSearch) private var find
 
     var body: some Commands {
         CommandGroup(after: .textEditing) {
-            Button("İş gruplarında ara") { find?() }
+            Button(language.text("İş gruplarında ara", "Find in work groups")) { find?() }
                 .keyboardShortcut("f", modifiers: .command)
                 .disabled(find == nil)
         }
@@ -631,15 +657,15 @@ private enum GroupOrder: CaseIterable, Identifiable {
     case memory, growth, cpu
 
     var id: Self { self }
-    var label: String {
+    func label(in language: AppLanguage) -> String {
         switch self {
-        case .memory: return "RAM’e göre"
-        case .growth: return "RAM artışı"
-        case .cpu: return "CPU’ya göre"
+        case .memory: return language.text("RAM’e göre", "By RAM")
+        case .growth: return language.text("RAM artışı", "RAM growth")
+        case .cpu: return language.text("CPU’ya göre", "By CPU")
         }
     }
 
-    func precedes(_ first: AssessedGroup, _ second: AssessedGroup) -> Bool {
+    func precedes(_ first: AssessedGroup, _ second: AssessedGroup, in language: AppLanguage) -> Bool {
         if (first.group.kind == .system) != (second.group.kind == .system) {
             return first.group.kind != .system
         }
@@ -650,7 +676,7 @@ private enum GroupOrder: CaseIterable, Identifiable {
             guard let rhs else { return true }
             return lhs > rhs
         }
-        let nameOrder = first.group.name.compare(second.group.name, options: [.caseInsensitive, .numeric], locale: DashboardFormat.locale)
+        let nameOrder = first.group.name.compare(second.group.name, options: [.caseInsensitive, .numeric], locale: language.locale)
         return nameOrder == .orderedSame ? first.id < second.id : nameOrder == .orderedAscending
     }
 
@@ -670,23 +696,23 @@ private enum DecisionScope: CaseIterable, Identifiable {
 
     var id: Self { self }
 
-    var title: String {
+    func title(in language: AppLanguage) -> String {
         switch self {
-        case .all: return "Tümü"
-        case .active: return "Etkin işler"
-        case .closing: return "Kapatma adayları"
-        case .uncertain: return "Yeni veya belirsiz"
-        case .system: return "Sistem"
+        case .all: return language.text("Tümü", "All")
+        case .active: return language.text("Etkin işler", "Active work")
+        case .closing: return language.text("Kapatma adayları", "Closing candidates")
+        case .uncertain: return language.text("Yeni veya belirsiz", "New or uncertain")
+        case .system: return language.text("Sistem", "System")
         }
     }
 
-    var emptyTitle: String {
+    func emptyTitle(in language: AppLanguage) -> String {
         switch self {
-        case .all: return "İş grubu okunamadı"
-        case .active: return "Doğrulanmış etkin iş yok"
-        case .closing: return "Kapatmayı düşünebileceğiniz grup yok"
-        case .uncertain: return "Yeni veya belirsiz iş grubu yok"
-        case .system: return "Sistem grubu okunamadı"
+        case .all: return language.text("İş grubu okunamadı", "Work groups unavailable")
+        case .active: return language.text("Doğrulanmış etkin iş yok", "No verified active work")
+        case .closing: return language.text("Kapatmayı düşünebileceğiniz grup yok", "No candidates to consider closing")
+        case .uncertain: return language.text("Yeni veya belirsiz iş grubu yok", "No new or uncertain work groups")
+        case .system: return language.text("Sistem grubu okunamadı", "System groups unavailable")
         }
     }
 

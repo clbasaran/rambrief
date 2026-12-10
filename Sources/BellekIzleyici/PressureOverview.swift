@@ -6,6 +6,8 @@ struct PressureOverview: View {
     let monitoringState: MonitoringState
     let palette: ConsolePalette
 
+    @Environment(\.appLanguage) private var language
+
     var body: some View {
         VStack(spacing: 6) {
             HStack(spacing: 26) {
@@ -62,7 +64,7 @@ struct PressureOverview: View {
                             .fill(palette.rule)
                             .frame(width: 1, height: 9)
                             .accessibilityHidden(true)
-                        Text("Kullanım tahmini")
+                        Text(language.text("Kullanım tahmini", "Estimated usage"))
                     }
                 }
                 .font(DashboardType.badge)
@@ -72,7 +74,8 @@ struct PressureOverview: View {
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(memoryTitle)
-            .accessibilityValue([memoryValue ?? "Bekleniyor", reading?.memoryDetails == nil ? nil : "Kullanım tahmini"]
+            .accessibilityValue([memoryValue ?? language.text("Bekleniyor", "Waiting"),
+                                 reading?.memoryDetails == nil ? nil : language.text("Kullanım tahmini", "Estimated usage")]
                 .compactMap { $0 }.joined(separator: ". "))
             .help(memoryHelp)
         }
@@ -80,13 +83,22 @@ struct PressureOverview: View {
 
     private var metricRail: some View {
         HStack(alignment: .top, spacing: 0) {
-            metric("Sıkıştırılmış", value: DashboardFormat.memory(reading?.compressedMemory), divided: false)
-            metric("Kullanılan swap", value: DashboardFormat.memory(reading?.swapUsed), note: swapNote,
-                   interval: reading?.swapActivity.map { "Son \(DashboardFormat.span($0.observedFor))" })
+            metric(language.text("Sıkıştırılmış", "Compressed"),
+                   value: DashboardFormat.memory(reading?.compressedMemory, language: language), divided: false)
+            metric(language.text("Kullanılan swap", "Swap used"),
+                   value: DashboardFormat.memory(reading?.swapUsed, language: language), note: swapNote,
+                   interval: reading?.swapActivity.map {
+                       let elapsed = DashboardFormat.span($0.observedFor, language: language)
+                       return language.text("Son \(elapsed)", "Last \(elapsed)")
+                   })
                 .help(swapHelp)
-            metric("Toplam CPU", value: DashboardFormat.cpu(reading?.systemCPU), note: "Tüm çekirdekler")
-                .help("Mac’in tüm işlemci çekirdekleri üzerinden hesaplanan kullanım oranı")
-            metric("Son ölçüm", value: reading.map { DashboardFormat.time($0.date) })
+            metric(language.text("Toplam CPU", "Total CPU"),
+                   value: DashboardFormat.cpu(reading?.systemCPU, language: language),
+                   note: language.text("Tüm çekirdekler", "All cores"))
+                .help(language.text("Mac’in tüm işlemci çekirdekleri üzerinden hesaplanan kullanım oranı",
+                                    "CPU usage across all of the Mac’s processor cores"))
+            metric(language.text("Son ölçüm", "Last sample"),
+                   value: reading.map { DashboardFormat.time($0.date, language: language) })
         }
         .padding(.vertical, 4)
         .frame(height: 53)
@@ -105,7 +117,7 @@ struct PressureOverview: View {
             .lineLimit(1)
             .minimumScaleFactor(0.8)
 
-            Text(value ?? (reading == nil ? "—" : "Ölçülemedi"))
+            Text(value ?? (reading == nil ? "—" : unavailable))
                 .font(DashboardType.figure)
                 .monospacedDigit()
                 .foregroundStyle(value == nil ? palette.secondary : palette.ink)
@@ -129,25 +141,27 @@ struct PressureOverview: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(name)
-        .accessibilityValue([value ?? (reading == nil ? "Bekleniyor" : "Ölçülemedi"), interval, note]
+        .accessibilityValue([value ?? (reading == nil ? language.text("Bekleniyor", "Waiting") : unavailable), interval, note]
             .compactMap { $0 }.joined(separator: ". "))
     }
 
     private var title: String {
-        if monitoringState == .paused { return "Bellek izlemesi duraklatıldı" }
-        if monitoringState == .refreshing, reading != nil { return "Bellek yeniden ölçülüyor" }
-        if reading == nil { return "Bellek ölçülüyor" }
+        if monitoringState == .paused { return language.text("Bellek izlemesi duraklatıldı", "Memory monitoring paused") }
+        if monitoringState == .refreshing, reading != nil { return language.text("Bellek yeniden ölçülüyor", "Refreshing memory readings") }
+        if reading == nil { return language.text("Bellek ölçülüyor", "Measuring memory") }
         switch reading?.pressure {
-        case .normal: return "Bellek baskısı normal"
-        case .warning: return "Bellek baskısı yükseldi"
-        case .critical: return "Bellek baskısı kritik"
-        case nil: return "Bellek baskısı ölçülemedi"
+        case .normal: return language.text("Bellek baskısı normal", "Normal memory pressure")
+        case .warning: return language.text("Bellek baskısı yükseldi", "High memory pressure")
+        case .critical: return language.text("Bellek baskısı kritik", "Critical memory pressure")
+        case nil: return language.text("Bellek baskısı ölçülemedi", "Memory pressure unavailable")
         }
     }
 
     private var statusDetail: String? {
-        if monitoringState != .live { return reading == nil ? nil : "Son ölçümün değerleri gösteriliyor" }
-        return reading?.pressure == .normal ? "Bellek için müdahale gerekmiyor" : nil
+        if monitoringState != .live {
+            return reading == nil ? nil : language.text("Son ölçümün değerleri gösteriliyor", "Showing the last measured values")
+        }
+        return reading?.pressure == .normal ? language.text("Bellek için müdahale gerekmiyor", "No action needed for memory") : nil
     }
 
     private var statusSymbol: String {
@@ -171,38 +185,49 @@ struct PressureOverview: View {
     }
 
     private var memoryTitle: String {
-        reading?.memoryDetails == nil ? "Fiziksel RAM" : "Kullanılan / Fiziksel RAM"
+        reading?.memoryDetails == nil ? language.text("Fiziksel RAM", "Physical RAM")
+            : language.text("Kullanılan / Fiziksel RAM", "Used / physical RAM")
     }
+
+    private var unavailable: String { language.text("Ölçülemedi", "Unavailable") }
 
     private var memoryValue: String? {
         guard let reading else { return nil }
         if let details = reading.memoryDetails {
-            return DashboardFormat.capacity(used: details.usedEstimate, physical: reading.physicalMemory)
+            return DashboardFormat.capacity(used: details.usedEstimate, physical: reading.physicalMemory, language: language)
         }
-        return DashboardFormat.memory(reading.physicalMemory)
+        return DashboardFormat.memory(reading.physicalMemory, language: language)
     }
 
     private var memoryHelp: String {
-        guard let details = reading?.memoryDetails else { return "Mac’in fiziksel bellek kapasitesi" }
-        let wired = DashboardFormat.memory(details.wiredBytes) ?? "Ölçülemedi"
-        let files = DashboardFormat.memory(details.fileBackedBytes) ?? "Ölçülemedi"
-        return "Ayrılmış bellek \(wired), dosya destekli bellek \(files)"
+        guard let details = reading?.memoryDetails else {
+            return language.text("Mac’in fiziksel bellek kapasitesi", "The Mac’s physical memory capacity")
+        }
+        let wired = DashboardFormat.memory(details.wiredBytes, language: language) ?? unavailable
+        let files = DashboardFormat.memory(details.fileBackedBytes, language: language) ?? unavailable
+        return language.text("Ayrılmış bellek \(wired), dosya destekli bellek \(files)",
+                             "Wired memory \(wired), file-backed memory \(files)")
     }
 
     private var swapNote: String? {
         guard let reading else { return nil }
         guard let swap = reading.swapActivity else {
-            return reading.memoryDetails == nil ? "Hareket ölçülemedi" : "Geçmiş birikiyor"
+            return reading.memoryDetails == nil ? language.text("Hareket ölçülemedi", "Swap activity unavailable")
+                : language.text("Geçmiş birikiyor", "Collecting history")
         }
-        if swap.inBytes == 0, swap.outBytes == 0 { return "Hareket yok" }
-        let incoming = DashboardFormat.memory(swap.inBytes) ?? "—"
-        let outgoing = DashboardFormat.memory(swap.outBytes) ?? "—"
-        return "\(incoming) giriş / \(outgoing) çıkış"
+        if swap.inBytes == 0, swap.outBytes == 0 { return language.text("Hareket yok", "No swap activity") }
+        let incoming = DashboardFormat.memory(swap.inBytes, language: language) ?? "—"
+        let outgoing = DashboardFormat.memory(swap.outBytes, language: language) ?? "—"
+        return language.text("\(incoming) giriş / \(outgoing) çıkış", "\(incoming) in / \(outgoing) out")
     }
 
     private var swapHelp: String {
-        guard let swap = reading?.swapActivity else { return "Swap dosyalarında şu anda kullanılan alan" }
-        return "Son \(DashboardFormat.span(swap.observedFor)) içinde swap’tan RAM’e giriş ve RAM’den swap’a çıkış"
+        guard let swap = reading?.swapActivity else {
+            return language.text("Swap dosyalarında şu anda kullanılan alan", "Space currently used by swap files")
+        }
+        let elapsed = DashboardFormat.span(swap.observedFor, language: language)
+        return language.text("Son \(elapsed) içinde swap’tan RAM’e giriş ve RAM’den swap’a çıkış",
+                             "Swap read into RAM and written from RAM over the last \(elapsed)")
     }
 }
 
@@ -210,6 +235,7 @@ private struct PressureTimeline: View {
     let reading: MonitorReading?
     let monitoringState: MonitoringState
     let palette: ConsolePalette
+    @Environment(\.appLanguage) private var language
     private let axisWidth: CGFloat = 48
     private let axisGap: CGFloat = 8
 
@@ -217,14 +243,14 @@ private struct PressureTimeline: View {
         let series = monitoredSeries
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 5) {
-                Text("Bellek baskısı geçmişi").layoutPriority(1)
+                Text(historyTitle).layoutPriority(1)
                 if series?.hasGap == true {
                     Image(systemName: "pause.circle")
-                        .help("Çizgideki boşluklarda ölçüm yok")
+                        .help(language.text("Çizgideki boşluklarda ölçüm yok", "Gaps mark intervals without a reading"))
                 }
                 Spacer(minLength: 4)
                 if let series {
-                    Text(series.peak.peakText)
+                    Text(series.peak.peakText(in: language))
                         .foregroundStyle(palette.ink)
                 }
             }
@@ -238,7 +264,7 @@ private struct PressureTimeline: View {
                 HStack(spacing: axisGap) {
                     VStack(alignment: .trailing, spacing: 0) {
                         ForEach([MemoryPressure.critical, .warning, .normal], id: \.rawValue) { level in
-                            Text(level.axisLabel).frame(maxHeight: .infinity)
+                            Text(level.axisLabel(in: language)).frame(maxHeight: .infinity)
                         }
                     }
                     .font(DashboardType.badge)
@@ -249,9 +275,9 @@ private struct PressureTimeline: View {
                 .frame(height: 53)
 
                 HStack {
-                    Text(DashboardFormat.historyStart(series.duration))
+                    Text(DashboardFormat.historyStart(series.duration, language: language))
                     Spacer(minLength: 5)
-                    Text("Son ölçüm")
+                    Text(language.text("Son ölçüm", "Last sample"))
                 }
                 .font(DashboardType.badge)
                 .monospacedDigit()
@@ -267,10 +293,12 @@ private struct PressureTimeline: View {
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Bellek baskısı geçmişi")
-        .accessibilityValue(series?.accessibilityDescription ?? placeholder)
-        .help(series?.help ?? placeholder)
+        .accessibilityLabel(historyTitle)
+        .accessibilityValue(series?.accessibilityDescription(in: language) ?? placeholder)
+        .help(series?.help(in: language) ?? placeholder)
     }
+
+    private var historyTitle: String { language.text("Bellek baskısı geçmişi", "Memory pressure history") }
 
     private var monitoredSeries: PressureSeries? {
         guard monitoringState == .live, let reading else { return nil }
@@ -278,11 +306,11 @@ private struct PressureTimeline: View {
     }
 
     private var placeholder: String {
-        if monitoringState == .paused { return "Geçmiş izlemesi duraklatıldı" }
-        if reading == nil { return "İlk ölçüm bekleniyor" }
-        if monitoringState == .refreshing { return "Geçmiş yeniden ölçülüyor" }
-        if reading?.pressure == nil { return "Baskı geçmişi ölçülemedi" }
-        return "Geçmiş birikiyor"
+        if monitoringState == .paused { return language.text("Geçmiş izlemesi duraklatıldı", "History recording paused") }
+        if reading == nil { return language.text("İlk ölçüm bekleniyor", "Waiting for the first sample") }
+        if monitoringState == .refreshing { return language.text("Geçmiş yeniden ölçülüyor", "Refreshing history") }
+        if reading?.pressure == nil { return language.text("Baskı geçmişi ölçülemedi", "Pressure history unavailable") }
+        return language.text("Geçmiş birikiyor", "Collecting history")
     }
 }
 
@@ -309,17 +337,28 @@ private struct PressureSeries {
         trailing > 0 || zip(points, points.dropFirst()).contains { !Self.connects($0.0, $0.1) }
     }
 
-    var accessibilityDescription: String {
-        let base = "Son \(DashboardFormat.span(duration)). En yüksek \(peak.axisLabel.lowercased(with: DashboardFormat.locale)). Son kayıt \(last.axisLabel.lowercased(with: DashboardFormat.locale))"
-        let gaps = hasGap ? ". Geçmişte ölçüm boşluğu var" : ""
-        let missing = trailing > 0 ? ". Son \(DashboardFormat.span(trailing)) içinde yeni baskı değeri yok" : ""
-        return base + gaps + missing
+    func accessibilityDescription(in language: AppLanguage) -> String {
+        let observed = DashboardFormat.span(duration, language: language)
+        let highest = peak.axisLabel(in: language).lowercased(with: language.locale)
+        let latest = last.axisLabel(in: language).lowercased(with: language.locale)
+        var description = [language.text("Son \(observed). En yüksek \(highest). Son kayıt \(latest)",
+                                         "Last \(observed). Peak pressure \(highest). Latest reading \(latest)")]
+        if hasGap { description.append(language.text("Geçmişte ölçüm boşluğu var", "There are gaps in the readings")) }
+        if trailing > 0 {
+            let elapsed = DashboardFormat.span(trailing, language: language)
+            description.append(language.text("Son \(elapsed) içinde yeni baskı değeri yok", "No pressure reading in the last \(elapsed)"))
+        }
+        return description.joined(separator: ". ")
     }
 
-    var help: String {
-        if trailing > 0 { return "Son \(DashboardFormat.span(trailing)) içinde baskı ölçülemedi" }
-        if hasGap { return "Çizgideki boşluklarda ölçüm yok" }
-        return "Alt sıra normal, orta sıra yüksek, üst sıra kritik bellek baskısını gösterir"
+    func help(in language: AppLanguage) -> String {
+        if trailing > 0 {
+            let elapsed = DashboardFormat.span(trailing, language: language)
+            return language.text("Son \(elapsed) içinde baskı ölçülemedi", "No pressure reading in the last \(elapsed)")
+        }
+        if hasGap { return language.text("Çizgideki boşluklarda ölçüm yok", "Gaps mark intervals without a reading") }
+        return language.text("Alt sıra normal, orta sıra yüksek, üst sıra kritik bellek baskısını gösterir",
+                             "Bottom is normal, middle is high, and top is critical memory pressure")
     }
 
     static func connects(_ first: PressurePoint, _ second: PressurePoint) -> Bool {
@@ -370,19 +409,19 @@ private struct PressurePlot: View {
 }
 
 private extension MemoryPressure {
-    var peakText: String {
+    func peakText(in language: AppLanguage) -> String {
         switch self {
-        case .normal: "Normal seyretti"
-        case .warning: "Yüksek baskı görüldü"
-        case .critical: "Kritik baskı görüldü"
+        case .normal: language.text("Normal baskı görüldü", "Normal pressure recorded")
+        case .warning: language.text("Yüksek baskı görüldü", "High pressure recorded")
+        case .critical: language.text("Kritik baskı görüldü", "Critical pressure recorded")
         }
     }
 
-    var axisLabel: String {
+    func axisLabel(in language: AppLanguage) -> String {
         switch self {
-        case .critical: "Kritik"
-        case .warning: "Yüksek"
-        case .normal: "Normal"
+        case .critical: language.text("Kritik", "Critical")
+        case .warning: language.text("Yüksek", "High")
+        case .normal: language.text("Normal", "Normal")
         }
     }
 

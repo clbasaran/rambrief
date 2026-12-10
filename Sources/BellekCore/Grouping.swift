@@ -7,6 +7,7 @@ public struct Grouping: Sendable {
     public func groups(
         in snapshot: RawSnapshot, projectPaths: [String], quittableApplications: Set<Int32> = []
     ) -> [GroupObservation] {
+        let language = AppLanguage.current
         let graph = ProcessGraph(snapshot.processes, quittableApplications: quittableApplications)
         let watchedFolders = Set(projectPaths.map(standardPath))
             .sorted { ($0.count, $0) > ($1.count, $1) }
@@ -73,20 +74,20 @@ public struct Grouping: Sendable {
         for (key, items) in detached {
             groups.append(detachedGroup(key: key, items: items, watched: watchedFolders))
         }
-        if let group = supportingGroup(system, id: "system", name: "Sistem servisleri", icon: .system,
-                                       evidence: "Bu süreçler macOS tarafından yönetiliyor",
-                                       closeUnavailableReason: "Sistem servisleri macOS tarafından yönetiliyor") {
+        if let group = supportingGroup(system, id: "system", name: language.text("Sistem servisleri", "System services"), icon: .system,
+                                       evidence: language.text("Bu süreçler macOS tarafından yönetiliyor", "macOS manages these processes"),
+                                       closeUnavailableReason: language.text("Sistem servisleri macOS tarafından yönetiliyor", "macOS manages system services")) {
             groups.append(group)
         }
         if let group = supportingGroup(simulatorInfrastructure, id: "simulator-infrastructure",
-                                       name: "Simülatör altyapısı", icon: .simulator,
-                                       evidence: "Ortak CoreSimulator süreçleri, tek bir cihazla eşleştirilemedi",
-                                       closeUnavailableReason: "Kapatmak için cihazın kendi satırını seçin") {
+                                       name: language.text("Simülatör altyapısı", "Simulator infrastructure"), icon: .simulator,
+                                       evidence: language.text("Ortak CoreSimulator süreçleri, tek bir cihazla eşleştirilemedi", "These CoreSimulator processes are shared across devices"),
+                                       closeUnavailableReason: language.text("Kapatmak için cihazın kendi satırını seçin", "Select the individual device to shut it down")) {
             groups.append(group)
         }
-        if let group = supportingGroup(unlinked, id: "unlinked", name: "Bağımsız süreçler", icon: .terminal,
-                                       evidence: "Bu süreçlerin uygulama veya proje bağlantısı doğrulanamadı",
-                                       closeUnavailableReason: "Bu grupta seçilebilen tek bir süreç kimliği yok",
+        if let group = supportingGroup(unlinked, id: "unlinked", name: language.text("Bağımsız süreçler", "Standalone processes"), icon: .terminal,
+                                       evidence: language.text("Bu süreçlerin uygulama veya proje bağlantısı doğrulanamadı", "Could not link these processes to an app or project"),
+                                       closeUnavailableReason: language.text("Bu grupta seçilebilen tek bir süreç kimliği yok", "This group has no single process target to select"),
                                        kind: .work) {
             groups.append(group)
         }
@@ -98,6 +99,7 @@ public struct Grouping: Sendable {
         processesByDevice: [String: [ProcessItem]],
         targets: XcodeTargets
     ) -> [GroupObservation] {
+        let language = AppLanguage.current
         var listed: [String: RawSimulator] = [:]
         for simulator in snapshot.simulators { listed[simulator.id.uppercased()] = simulator }
         let deviceIDs = Set(listed.keys).union(processesByDevice.keys)
@@ -116,68 +118,73 @@ public struct Grouping: Sendable {
             let guestApps = sortedProcesses(items).filter { isSimulatorGuestApplication($0.process) }
             let startedAt = launcher?.startedAt ?? device?.bootedAt
             let closeTarget = simulatorCloseTarget(device, launcher: launcher)
-            var evidence = ["Cihaz kimliği: \(id)"]
+            var evidence = [language.text("Cihaz kimliği: \(id)", "Device ID: \(id)")]
             if launcher?.startedAt != nil {
-                evidence.append("Açılış zamanı cihazın launchd_sim sürecinden ölçüldü")
+                evidence.append(language.text("Açılış zamanı cihazın launchd_sim sürecinden ölçüldü", "The device’s launchd_sim process supplies the start time"))
             }
             if hasGuestTree {
-                evidence.append("SpringBoard ve ilişkili süreçler cihaz kimliğiyle eşleşiyor")
+                evidence.append(language.text("SpringBoard ve ilişkili süreçler cihaz kimliğiyle eşleşiyor", "SpringBoard and related processes match the device ID"))
             }
 
-            let activeReason: String?
+            let active: (key: String, text: String)?
             if let runner = runners.first {
-                activeReason = "Bu cihazla eşleşen bir test çalışıyor"
-                evidence.append("\(runner.process.name) bu cihazın süreç ağacında")
+                active = ("test-runner", language.text("Bu cihazla eşleşen bir test çalışıyor", "A test is running on this device"))
+                evidence.append(language.text("\(runner.process.name) bu cihazın süreç ağacında", "\(runner.process.name) appears in this device’s process tree"))
             } else if targets.tests[id] != nil {
-                activeReason = "Bu cihaz süren Xcode testinin hedefi"
-                evidence.append("Xcode testinin hedef kimliği bu cihazla eşleşiyor")
+                active = ("xcode-test-target", language.text("Bu cihaz süren Xcode testinin hedefi", "An ongoing Xcode test targets this device"))
+                evidence.append(language.text("Xcode testinin hedef kimliği bu cihazla eşleşiyor", "The Xcode test’s destination ID matches this device"))
             } else {
-                activeReason = nil
+                active = nil
             }
 
-            let uncertainty: String?
+            let uncertainty: (key: String, text: String)?
             if !targets.unresolved.isEmpty {
-                uncertainty = "Xcode işi sürüyor, hedef cihaz doğrulanamadı"
+                uncertainty = ("xcode-unresolved", language.text("Xcode işi sürüyor, hedef cihaz doğrulanamadı", "Xcode work is running. Its destination could not be verified"))
             } else if targets.multiple[id] != nil {
-                uncertainty = "Xcode birden çok cihazı hedefliyor, bu cihazdaki etkin iş doğrulanamadı"
+                uncertainty = ("xcode-multiple", language.text("Xcode birden çok cihazı hedefliyor, bu cihazdaki etkin iş doğrulanamadı", "Xcode targets multiple devices. Activity on this device could not be verified"))
             } else if targets.builds[id] != nil {
-                uncertainty = "Xcode derlemesi bu cihazı hedefliyor, cihazdaki etkinlik doğrulanamadı"
+                uncertainty = ("xcode-build", language.text("Xcode derlemesi bu cihazı hedefliyor, cihazdaki etkinlik doğrulanamadı", "An Xcode build targets this device. Activity on the device could not be verified"))
             } else if let guestApp = guestApps.first {
-                uncertainty = "\(guestApp.process.name) cihazda çalışıyor, oturumun boşta olduğu doğrulanamadı"
+                uncertainty = ("guest-app:\(guestApp.process.name)", language.text("\(guestApp.process.name) cihazda çalışıyor, oturumun boşta olduğu doğrulanamadı", "\(guestApp.process.name) is running on the device. The session may be active"))
             } else if device == nil || (!snapshot.simulatorInventoryAvailable && closeTarget == nil) {
-                uncertainty = "Açık cihaz listesi bu oturumu doğrulamadı"
+                uncertainty = ("inventory-unconfirmed", language.text("Açık cihaz listesi bu oturumu doğrulamadı", "The list of booted devices did not confirm this session"))
             } else if launcher == nil || !hasGuestTree || startedAt == nil {
-                uncertainty = "Cihazın açılışı veya süreç ağacı doğrulanamadı"
+                uncertainty = ("device-tree-unconfirmed", language.text("Cihazın açılışı veya süreç ağacı doğrulanamadı", "Could not verify the device’s start time or process tree"))
             } else if items.contains(where: { $0.process.executable == nil && toolName($0.process) != "launchd_sim" }) {
-                uncertainty = "Cihazdaki bazı süreçlerin türü okunamadı"
+                uncertainty = ("guest-process-type-unavailable", language.text("Cihazdaki bazı süreçlerin türü okunamadı", "Could not identify some processes on this device"))
             } else {
                 uncertainty = nil
             }
-            if let uncertainty { evidence.append(uncertainty) }
+            if let uncertainty { evidence.append(uncertainty.text) }
             if !totals.allCPUAvailable && !items.isEmpty {
-                evidence.append("Cihazdaki bazı süreçlerin CPU ölçümleri alınamadı")
+                evidence.append(language.text("Cihazdaki bazı süreçlerin CPU ölçümleri alınamadı", "CPU measurements are missing for some processes on this device"))
             }
             var context: [String] = []
             if let device {
                 if !device.runtime.isEmpty { context.append(device.runtime) }
-                if (models[SimulatorLabel(device)]?.count ?? 0) > 1 { context.append("Kimlik \(id.prefix(8))") }
+                if (models[SimulatorLabel(device)]?.count ?? 0) > 1 {
+                    context.append(language.text("Kimlik \(id.prefix(8))", "ID \(id.prefix(8))"))
+                }
             }
             let activity = runners.map { "runner:\(processKey($0.process))" } + guestApps.map { "guest:\(processKey($0.process))" }
                 + targets.identities(for: id)
             let unavailable = closeTarget == nil
-                ? (device?.deviceSetPath == nil ? "Bu cihazın açık oturumu veya cihaz kümesi doğrulanamadı"
-                   : "Simülatörün doğrulanmış oturum bilgisi bekleniyor") : nil
+                ? (device?.deviceSetPath == nil
+                    ? language.text("Bu cihazın açık oturumu veya cihaz kümesi doğrulanamadı", "Could not verify this device’s session or device set")
+                    : language.text("Simülatörün doğrulanmış oturum bilgisi bekleniyor", "Waiting for a verified simulator session")) : nil
+            let closeRisk = [active.map { "active:\($0.key)" }, uncertainty.map { "uncertain:\($0.key)" }]
+                .compactMap { $0 }.joined(separator: "\n")
 
             return GroupObservation(
-                id: "simulator:\(id)", kind: .simulator, name: device?.name ?? "Simülatör \(id.prefix(8))",
+                id: "simulator:\(id)", kind: .simulator, name: device?.name ?? language.text("Simülatör \(id.prefix(8))", "Simulator \(id.prefix(8))"),
                 subtitle: context.isEmpty ? nil : context.joined(separator: " · "),
                 icon: .simulator, footprint: totals.footprint, inaccessibleCount: totals.inaccessibleCount,
                 cpu: totals.allCPUAvailable ? totals.cpu : nil, members: sortedProcesses(items).map { member($0.process) },
                 evidence: evidence, startedAt: startedAt,
-                activeReason: activeReason, uncertainty: uncertainty,
-                idleEligible: uncertainty == nil && activeReason == nil, coverage: totals.coverage,
+                activeReason: active?.text, uncertainty: uncertainty?.text,
+                idleEligible: uncertainty == nil && active == nil, coverage: totals.coverage,
                 closeTarget: closeTarget, activityIdentity: combinedActivityIdentity(activity),
-                closeUnavailableReason: unavailable, memberIdentities: totals.memberIdentities
+                closeUnavailableReason: unavailable, memberIdentities: totals.memberIdentities, closeRiskIdentity: closeRisk
             )
         }
     }
@@ -198,56 +205,70 @@ public struct Grouping: Sendable {
     }
 
     private func unlinkedDeveloperGroup(_ item: ProcessItem) -> GroupObservation {
+        let language = AppLanguage.current
         let process = item.process
         let totals = Totals([item])
-        let unknown = "Bağlı uygulama ve proje doğrulanamadı"
+        let unknown = language.text("Bağlı uygulama ve proje doğrulanamadı", "Could not link this process to an app or project")
         return GroupObservation(
             id: "unlinked:\(processKey(process))", kind: .work, name: developerToolLabel(process),
             subtitle: "PID \(process.pid)", icon: .terminal,
             footprint: totals.footprint, inaccessibleCount: totals.inaccessibleCount, cpu: totals.cpu,
             members: [member(process)], evidence: [unknown], startedAt: process.startedAt,
             uncertainty: unknown, coverage: totals.coverage,
-            closeUnavailableReason: "Bu bağımsız süreç için kapatma desteği yok", memberIdentities: totals.memberIdentities
+            closeUnavailableReason: language.text("Bu bağımsız süreç için kapatma desteği yok", "This standalone process cannot be closed here"),
+            memberIdentities: totals.memberIdentities
         )
     }
 
     private func pythonGroup(_ item: ProcessItem, work: PythonWork, watched: [String]) -> GroupObservation {
+        let language = AppLanguage.current
         let process = item.process
         let totals = Totals([item])
         let service = process.isMCPProcess ? process.mcpServiceName : nil
         let role: String
         let ownership: String
         let caution: String
+        let cautionKey: String
         switch work.owner {
         case .codex:
-            role = service ?? (process.isMCPProcess ? "Codex MCP süreci" : "Codex arka plan süreci")
-            ownership = "Süreç ağacı Codex ile eşleşiyor"
+            role = service ?? (process.isMCPProcess
+                ? language.text("Codex MCP süreci", "Codex MCP process")
+                : language.text("Codex arka plan süreci", "Codex background process"))
+            ownership = language.text("Süreç ağacı Codex ile eşleşiyor", "The process tree links this process to Codex")
             if let service {
-                caution = "Bu süreç durursa Codex’in \(service) çağrıları kesilebilir"
+                caution = language.text("Bu süreç durursa Codex’in \(service) çağrıları kesilebilir", "Stopping this process may interrupt Codex calls to \(service)")
+                cautionKey = "codex:service:\(service)"
             } else {
                 caution = process.isMCPProcess
-                    ? "Bu süreç durursa bağlı Codex aracı ve yürüyen araç çağrısı kesilebilir"
-                    : "Bu süreç durursa onu kullanan Codex işi kesilebilir"
+                    ? language.text("Bu süreç durursa bağlı Codex aracı ve yürüyen araç çağrısı kesilebilir", "Stopping this process may interrupt a connected Codex tool and any call in progress")
+                    : language.text("Bu süreç durursa onu kullanan Codex işi kesilebilir", "Stopping this process may interrupt Codex work that depends on it")
+                cautionKey = process.isMCPProcess ? "codex:mcp" : "codex:work"
             }
         case let .application(name):
-            role = service ?? (process.isMCPProcess ? "\(name) MCP süreci" : "\(name) alt süreci")
-            ownership = "Süreç ağacı \(name) ile eşleşiyor"
-            caution = service.map { "Bu süreç durursa \($0) çağrıları kesilebilir" }
-                ?? "Bu süreç durursa onu kullanan \(name) işi kesilebilir"
+            role = service ?? (process.isMCPProcess
+                ? language.text("\(name) MCP süreci", "\(name) MCP process")
+                : language.text("\(name) alt süreci", "\(name) child process"))
+            ownership = language.text("Süreç ağacı \(name) ile eşleşiyor", "The process tree links this process to \(name)")
+            caution = service.map { language.text("Bu süreç durursa \($0) çağrıları kesilebilir", "Stopping this process may interrupt calls to \($0)") }
+                ?? language.text("Bu süreç durursa onu kullanan \(name) işi kesilebilir", "Stopping this process may interrupt \(name) work that depends on it")
+            cautionKey = service.map { "service:\($0)" } ?? "app:\(name)"
         case .unknown:
-            role = service ?? (process.isMCPProcess ? "MCP arka plan süreci" : "Arka plan süreci")
-            ownership = "Uygulama bağlantısı doğrulanamadı"
-            caution = service.map { "Bu süreç durursa \($0) çağrıları kesilebilir" }
+            role = service ?? (process.isMCPProcess
+                ? language.text("MCP arka plan süreci", "MCP background process")
+                : language.text("Arka plan süreci", "Background process"))
+            ownership = language.text("Uygulama bağlantısı doğrulanamadı", "Could not verify which app owns this process")
+            caution = service.map { language.text("Bu süreç durursa \($0) çağrıları kesilebilir", "Stopping this process may interrupt calls to \($0)") }
                 ?? (process.isMCPProcess
-                    ? "Bu süreç durursa ona bağlı MCP araç çağrıları kesilebilir"
-                    : "Bu süreç durursa onu kullanan görev kesilebilir")
+                    ? language.text("Bu süreç durursa ona bağlı MCP araç çağrıları kesilebilir", "Stopping this process may interrupt dependent MCP tool calls")
+                    : language.text("Bu süreç durursa onu kullanan görev kesilebilir", "Stopping this process may interrupt work that depends on it"))
+            cautionKey = service.map { "service:\($0)" } ?? (process.isMCPProcess ? "mcp" : "work")
         }
 
         var evidence = [ownership]
         if let service {
-            evidence.append("Başlatma bilgisi \(service) ile eşleşiyor")
+            evidence.append(language.text("Başlatma bilgisi \(service) ile eşleşiyor", "Launch metadata matches \(service)"))
         } else if process.isMCPProcess {
-            evidence.append("Başlatma bilgisi bir MCP sürecini doğruluyor")
+            evidence.append(language.text("Başlatma bilgisi bir MCP sürecini doğruluyor", "Launch metadata identifies an MCP process"))
         }
         let project = projectHint(process, watched: watched, allowInference: true)
         if let project { evidence.append(project.reason) }
@@ -257,13 +278,15 @@ public struct Grouping: Sendable {
             footprint: totals.footprint, inaccessibleCount: totals.inaccessibleCount, cpu: totals.cpu,
             members: [member(process)], evidence: evidence, startedAt: process.startedAt,
             projectNames: project.map { [$0.name] } ?? [], coverage: totals.coverage,
-            closeTarget: work.target, closeCaution: caution, memberIdentities: totals.memberIdentities
+            closeTarget: work.target, closeCaution: caution, memberIdentities: totals.memberIdentities,
+            closeRiskIdentity: "scope:python:\(cautionKey)"
         )
     }
 
     private func applicationGroup(
         owner: RawProcess, items: [ProcessItem], watched: [String], hasQuitAction: Bool, sharedBuilds: [String]
     ) -> GroupObservation {
+        let language = AppLanguage.current
         let ownerBundle = outerBundle(owner.executable)
         let isEmbeddedCodex = ownerBundle?.lowercased().hasSuffix("/chatgpt.app") == true &&
             items.contains { item in
@@ -291,7 +314,7 @@ public struct Grouping: Sendable {
         if isCodex && !projects.remaining.isEmpty {
             let metrics = Totals(projects.remaining)
             members.append(GroupMember(
-                id: "\(processKey(owner)):ui", name: "Arayüz ve yardımcılar",
+                id: "\(processKey(owner)):ui", name: language.text("Arayüz ve yardımcılar", "Interface and helpers"),
                 footprint: metrics.footprint, cpu: metrics.cpu,
                 children: sortedProcesses(projects.remaining).map { member($0.process) }, coverage: metrics.coverage
             ))
@@ -305,11 +328,11 @@ public struct Grouping: Sendable {
 
         var evidence: [String] = []
         if isCodex && (!jobsInOrder.isEmpty || !projects.groups.isEmpty) {
-            evidence.append("İşler Codex’in süreç ağacıyla eşleşiyor")
-            evidence.append("İşlerin bağlı olduğu Codex sohbeti doğrulanamadı")
+            evidence.append(language.text("İşler Codex’in süreç ağacıyla eşleşiyor", "The process tree links these jobs to Codex"))
+            evidence.append(language.text("İşlerin bağlı olduğu Codex sohbeti doğrulanamadı", "Could not verify which Codex chat owns these jobs"))
         }
         if isSimulatorHost {
-            evidence.append("Ortak Simülatör arayüzü ve yardımcıları")
+            evidence.append(language.text("Ortak Simülatör arayüzü ve yardımcıları", "Shared Simulator interface and helpers"))
         }
         let activeJobs = jobsInOrder.filter { $0.0.job?.activeReason != nil }
         let runningJob = activeJobs.first
@@ -317,9 +340,14 @@ public struct Grouping: Sendable {
         let isXcode = owner.bundleIdentifier?.lowercased() == "com.apple.dt.xcode" || toolName(owner) == "xcode"
         let relevantSharedBuilds = isXcode ? sharedBuilds : []
         let sharedBuildWarning = relevantSharedBuilds.isEmpty ? nil
-            : "Ortak Xcode derleme servisinde iş sürüyor, bu uygulamayla bağlantısı doğrulanamadı"
-        let uncertainty = sharedBuildWarning ?? (hasUnclassifiedMedia ? "FFmpeg çalışıyor, video çıktısı doğrulanamadı" : nil)
+            : language.text("Ortak Xcode derleme servisinde iş sürüyor, bu uygulamayla bağlantısı doğrulanamadı", "The shared Xcode build service is busy. Its link to this app could not be verified")
+        let uncertainty = sharedBuildWarning ?? (hasUnclassifiedMedia ? unverifiedMediaOutput : nil)
         let activityIdentity = combinedActivityIdentity(jobsInOrder.map { jobIdentity($0.0) } + relevantSharedBuilds)
+        let closeRisk = [
+            isEmbeddedCodex ? "scope:chatgpt-host" : nil,
+            runningJob.map { "active:\($0.0.job?.rawValue ?? "work"):\(toolName($0.0.process))" },
+            sharedBuildWarning != nil ? "uncertain:shared-xcode-build" : (hasUnclassifiedMedia ? "uncertain:ffmpeg-output" : nil)
+        ].compactMap { $0 }.joined(separator: "\n")
         let projectHints = jobsInOrder.compactMap { $0.2 } + projects.groups.map(\.hint)
         evidence.append(contentsOf: uniqueStrings(projectHints.map(\.reason)))
         if let sharedBuildWarning { evidence.append(sharedBuildWarning) }
@@ -334,31 +362,32 @@ public struct Grouping: Sendable {
         } else {
             closeTarget = nil
             if isSimulatorHost {
-                closeUnavailableReason = "Kapatmak için cihazın kendi satırını seçin"
+                closeUnavailableReason = language.text("Kapatmak için cihazın kendi satırını seçin", "Select the individual device to shut it down")
             } else if isMonitor {
-                closeUnavailableReason = "\(ProductIdentity.name) kendi satırından kapatılamıyor"
+                closeUnavailableReason = language.text("\(ProductIdentity.name) kendi satırından kapatılamıyor", "Quit \(ProductIdentity.name) from its app menu")
             } else if owner.startedAt == nil {
-                closeUnavailableReason = "Uygulamanın süreç kimliği doğrulanamadı"
+                closeUnavailableReason = language.text("Uygulamanın süreç kimliği doğrulanamadı", "Could not verify the app’s process identity")
             } else {
-                closeUnavailableReason = "Bu uygulama normal macOS kapatma isteğine uygun görünmüyor"
+                closeUnavailableReason = language.text("Bu uygulama normal macOS kapatma isteğine uygun görünmüyor", "A normal macOS quit request is unavailable for this app")
             }
         }
 
         return GroupObservation(
             id: "app:\(processKey(owner))",
-            kind: .application, name: name, subtitle: isSimulatorHost ? "Ortak uygulama" : nil,
+            kind: .application, name: name, subtitle: isSimulatorHost ? language.text("Ortak uygulama", "Shared app") : nil,
             icon: .application(bundleIdentifier: owner.bundleIdentifier, executable: owner.executable),
             footprint: totals.footprint, inaccessibleCount: totals.inaccessibleCount, cpu: totals.cpu,
             members: members, evidence: evidence, startedAt: owner.startedAt,
             activeReason: runningJob.flatMap { jobReason($0.0) }, uncertainty: uncertainty,
             projectNames: uniqueStrings(projectHints.map(\.name)), coverage: totals.coverage, closeTarget: closeTarget,
-            closeCaution: isEmbeddedCodex ? "Kapatma isteği ChatGPT’nin tüm pencerelerini ve açık işlerini etkileyebilir" : nil,
+            closeCaution: isEmbeddedCodex ? language.text("Kapatma isteği ChatGPT’nin tüm pencerelerini ve açık işlerini etkileyebilir", "Quitting may affect all ChatGPT windows and running tasks") : nil,
             closeDisplayName: isEmbeddedCodex ? "ChatGPT" : nil, activityIdentity: activityIdentity,
-            closeUnavailableReason: closeUnavailableReason, memberIdentities: totals.memberIdentities
+            closeUnavailableReason: closeUnavailableReason, memberIdentities: totals.memberIdentities, closeRiskIdentity: closeRisk
         )
     }
 
     private func detachedGroup(key: String, items: [ProcessItem], watched: [String]) -> GroupObservation {
+        let language = AppLanguage.current
         let totals = Totals(items)
         let root = items.first { $0.jobRoot == $0.process.pid } ?? sortedProcesses(items)[0]
         let project = bestProject(root, items: items, watched: watched)
@@ -368,7 +397,7 @@ public struct Grouping: Sendable {
         if toolName(root.process) == "xcodebuild" && root.process.testDeviceID == nil &&
             destinationIDs(root.process.arguments).isEmpty &&
             !hasExplicitNonSimulatorDestination(root.process.arguments) {
-            evidence.append("Xcode işinin hedef cihazı doğrulanamadı")
+            evidence.append(language.text("Xcode işinin hedef cihazı doğrulanamadı", "Could not verify the Xcode job’s destination device"))
         }
 
         return GroupObservation(
@@ -377,9 +406,9 @@ public struct Grouping: Sendable {
             footprint: totals.footprint, inaccessibleCount: totals.inaccessibleCount, cpu: totals.cpu,
             members: sortedProcesses(items).map { member($0.process) }, evidence: evidence,
             startedAt: job == nil ? nil : root.process.startedAt, activeReason: jobReason(root),
-            uncertainty: job == .media ? "FFmpeg çalışıyor, video çıktısı doğrulanamadı" : nil,
+            uncertainty: job == .media ? unverifiedMediaOutput : nil,
             projectNames: job == nil ? [] : project.map { [$0.name] } ?? [], coverage: totals.coverage,
-            closeUnavailableReason: "Bu iş grubu doğrudan kapatılabilen bir uygulama veya Python süreci değil",
+            closeUnavailableReason: language.text("Bu iş grubu doğrudan kapatılabilen bir uygulama veya Python süreci değil", "This group has no app or Python process eligible for a direct close request"),
             memberIdentities: totals.memberIdentities
         )
     }
@@ -566,26 +595,28 @@ private enum Job: String {
     }
 
     var title: String {
-        switch self {
+        let language = AppLanguage.current
+        return switch self {
         case .test: "Test"
-        case .build: "Derleme"
-        case .video: "Video dışa aktarımı"
-        case .media: "FFmpeg işlemi"
-        case .development: "Geliştirme sunucusu"
-        case .server: "Uygulama sunucusu"
-        case .preview: "Önizleme sunucusu"
+        case .build: language.text("Derleme", "Build")
+        case .video: language.text("Video dışa aktarımı", "Video export")
+        case .media: language.text("FFmpeg işlemi", "FFmpeg process")
+        case .development: language.text("Geliştirme sunucusu", "Development server")
+        case .server: language.text("Uygulama sunucusu", "Application server")
+        case .preview: language.text("Önizleme sunucusu", "Preview server")
         }
     }
 
     var activeReason: String? {
-        switch self {
-        case .test: "Test çalışıyor"
-        case .build: "Derleme sürüyor"
-        case .video: "Video dışa aktarımı sürüyor"
+        let language = AppLanguage.current
+        return switch self {
+        case .test: language.text("Test çalışıyor", "A test is running")
+        case .build: language.text("Derleme sürüyor", "A build is in progress")
+        case .video: language.text("Video dışa aktarımı sürüyor", "A video export is in progress")
         case .media: nil
-        case .development: "Geliştirme sunucusu çalışıyor"
-        case .server: "Uygulama sunucusu çalışıyor"
-        case .preview: "Önizleme sunucusu çalışıyor"
+        case .development: language.text("Geliştirme sunucusu çalışıyor", "A development server is running")
+        case .server: language.text("Uygulama sunucusu çalışıyor", "An application server is running")
+        case .preview: language.text("Önizleme sunucusu çalışıyor", "A preview server is running")
         }
     }
 
@@ -645,7 +676,8 @@ private func codexProjects(
         let totals = Totals(group.items)
         return ProjectProcesses(hint: group.hint, member: GroupMember(
             id: "codex:project:\(path)", name: group.hint.name,
-            detail: "Proje süreçleri · Sohbet doğrulanamadı", footprint: totals.footprint,
+            detail: AppLanguage.current.text("Proje süreçleri · Sohbet doğrulanamadı", "Project processes, chat unverified"),
+            footprint: totals.footprint,
             cpu: totals.cpu, children: sortedProcesses(group.items).map { member($0.process) }, coverage: totals.coverage
         ))
     }
@@ -753,24 +785,30 @@ private func isCodexSupportProcess(_ process: RawProcess) -> Bool {
 
 private func jobTitle(_ item: ProcessItem) -> String {
     guard let job = item.job else { return item.process.name }
+    let language = AppLanguage.current
     let tool = toolName(item.process)
     return switch (job, tool) {
-    case (.test, "xcodebuild"), (.test, "xctest"): "Xcode testi"
-    case (.test, "swift"), (.test, "swift-test"): "Swift testi"
-    case (.build, "xcodebuild"): "Xcode derlemesi"
-    case (.build, "swift"), (.build, "swift-build"), (.build, "swift-frontend"), (.build, "swiftc"): "Swift derlemesi"
-    case (.build, "clang"), (.build, "clang++"): "Clang derlemesi"
+    case (.test, "xcodebuild"), (.test, "xctest"): language.text("Xcode testi", "Xcode test")
+    case (.test, "swift"), (.test, "swift-test"): language.text("Swift testi", "Swift test")
+    case (.build, "xcodebuild"): language.text("Xcode derlemesi", "Xcode build")
+    case (.build, "swift"), (.build, "swift-build"), (.build, "swift-frontend"), (.build, "swiftc"): language.text("Swift derlemesi", "Swift build")
+    case (.build, "clang"), (.build, "clang++"): language.text("Clang derlemesi", "Clang build")
     default: job.title
     }
 }
 
 private func jobReason(_ item: ProcessItem) -> String? {
     guard let job = item.job else { return nil }
+    let language = AppLanguage.current
     return switch (job, toolName(item.process)) {
-    case (.test, "xcodebuild"), (.test, "xctest"): "Xcode testi çalışıyor"
-    case (.build, "xcodebuild"): "Xcode derlemesi sürüyor"
+    case (.test, "xcodebuild"), (.test, "xctest"): language.text("Xcode testi çalışıyor", "An Xcode test is running")
+    case (.build, "xcodebuild"): language.text("Xcode derlemesi sürüyor", "An Xcode build is in progress")
     default: job.activeReason
     }
+}
+
+private var unverifiedMediaOutput: String {
+    AppLanguage.current.text("FFmpeg çalışıyor, video çıktısı doğrulanamadı", "FFmpeg is running. Video output could not be verified")
 }
 
 private func outerBundle(_ executable: String?) -> String? {
@@ -937,6 +975,7 @@ private func flagValues(_ flag: String, in args: [String]) -> [String] {
 }
 
 private func projectHint(_ process: RawProcess, watched: [String], allowInference: Bool) -> ProjectHint? {
+    let language = AppLanguage.current
     let cwd = process.cwd.map(standardPath)
     let tool = toolName(process)
     func absolutePath(_ path: String) -> String? {
@@ -953,7 +992,9 @@ private func projectHint(_ process: RawProcess, watched: [String], allowInferenc
         if let path = (explicitProjects + fileArgs).lazy.compactMap(absolutePath).first {
             if let folder = watched.first(where: { isInside(path, folder: $0) }) { return watchedHint(folder, fromCommand: true) }
             let name = (pathComponent(path) as NSString).deletingPathExtension
-            return ProjectHint(name: name, path: path, reason: "Xcode proje veya çalışma alanı adı: \(name)", fromCommand: true)
+            return ProjectHint(name: name, path: path,
+                               reason: language.text("Xcode proje veya çalışma alanı adı: \(name)", "Xcode project or workspace “\(name)”"),
+                               fromCommand: true)
         }
     }
     if ["swift", "swift-build", "swift-test", "swift-package"].contains(tool),
@@ -961,7 +1002,8 @@ private func projectHint(_ process: RawProcess, watched: [String], allowInferenc
         if let folder = watched.first(where: { isInside(path, folder: $0) }) { return watchedHint(folder, fromCommand: true) }
         if canNameProject(from: path) {
             let name = pathComponent(path)
-            return ProjectHint(name: name, path: path, reason: "Swift paket klasörü: \(name)", fromCommand: true)
+            return ProjectHint(name: name, path: path,
+                               reason: language.text("Swift paket klasörü: \(name)", "Swift package folder “\(name)”"), fromCommand: true)
         }
     }
     if let script = process.executableScriptPath.flatMap(absolutePath), frontendScript(script.lowercased()) == nil {
@@ -969,17 +1011,19 @@ private func projectHint(_ process: RawProcess, watched: [String], allowInferenc
         let folder = (script as NSString).deletingLastPathComponent
         guard canNameProject(from: folder) else { return nil }
         let name = pathComponent(folder)
-        return ProjectHint(name: name, path: folder, reason: "Çalıştırılan betiğin klasörü: \(name)", fromCommand: true)
+        return ProjectHint(name: name, path: folder,
+                           reason: language.text("Çalıştırılan betiğin klasörü: \(name)", "Script folder “\(name)”"), fromCommand: true)
     }
     if let cwd, let folder = watched.first(where: { isInside(cwd, folder: $0) }) { return watchedHint(folder) }
     guard allowInference else { return nil }
     if tool == "xcodebuild", let target = (flagValues("-target", in: process.arguments) + flagValues("-scheme", in: process.arguments)).first,
        !target.contains("/"), !target.isEmpty {
-        return ProjectHint(name: target, path: nil, reason: "Xcode şeması veya hedefi: \(target)")
+        return ProjectHint(name: target, path: nil,
+                           reason: language.text("Xcode şeması veya hedefi: \(target)", "Xcode scheme or target “\(target)”"))
     }
     if let cwd, canNameProject(from: cwd) {
         let name = pathComponent(cwd)
-        return ProjectHint(name: name, path: cwd, reason: "Çalışma klasörü: \(name)")
+        return ProjectHint(name: name, path: cwd, reason: language.text("Çalışma klasörü: \(name)", "Working folder “\(name)”"))
     }
     return nil
 }
@@ -1000,8 +1044,10 @@ private func bestProject(_ root: ProcessItem, items: [ProcessItem], watched: [St
 
 private func watchedHint(_ folder: String, fromCommand: Bool = false) -> ProjectHint {
     let name = pathComponent(folder)
-    let reason = fromCommand ? "Komutun kullandığı yol izlenen \(name) klasörüyle eşleşiyor"
-        : "Çalışma klasörü izlenen \(name) klasörüyle eşleşiyor"
+    let language = AppLanguage.current
+    let reason = fromCommand
+        ? language.text("Komutun kullandığı yol izlenen \(name) klasörüyle eşleşiyor", "The command points to the watched folder “\(name)”")
+        : language.text("Çalışma klasörü izlenen \(name) klasörüyle eşleşiyor", "The working folder matches the watched folder “\(name)”")
     return ProjectHint(name: name, path: folder, reason: reason, fromCommand: fromCommand)
 }
 
@@ -1064,7 +1110,7 @@ private func member(_ process: RawProcess) -> GroupMember {
 
 private func jobMember(root: ProcessItem, items: [ProcessItem], isCodex: Bool, project: ProjectHint?) -> GroupMember {
     let totals = Totals(items)
-    let details = [project?.name, isCodex ? "Sohbet doğrulanamadı" : nil].compactMap { $0 }
+    let details = [project?.name, isCodex ? AppLanguage.current.text("Sohbet doğrulanamadı", "Chat unverified") : nil].compactMap { $0 }
     return GroupMember(id: "job:\(processKey(root.process))", name: jobTitle(root),
                        detail: details.isEmpty ? nil : details.joined(separator: " · "),
                        footprint: totals.footprint, cpu: totals.cpu,

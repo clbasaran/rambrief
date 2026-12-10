@@ -77,11 +77,11 @@ struct ComparisonSample {
         usedRAM = memory.usedEstimate
     }
 
-    var pressureText: String {
+    func pressureText(in language: AppLanguage) -> String {
         switch pressure {
-        case .normal: return "Normal"
-        case .warning: return "Yüksek"
-        case .critical: return "Kritik"
+        case .normal: return language.text("Normal", "Normal")
+        case .warning: return language.text("Yüksek", "High")
+        case .critical: return language.text("Kritik", "Critical")
         }
     }
 }
@@ -97,11 +97,12 @@ private enum CloseMode {
         }
     }
 
-    func confirmationTitle(count: Int) -> String {
+    func confirmationTitle(count: Int, in language: AppLanguage) -> String {
         switch self {
-        case .closing: return "Kapatmayı onayla"
-        case .stopping: return count == 1 ? "Süreci durdur" : "Süreçleri durdur"
-        case .mixed: return "Kapat ve durdur"
+        case .closing: return language.text("Kapatmayı onayla", "Confirm close")
+        case .stopping: return count == 1 ? language.text("Süreci durdur", "Stop process")
+            : language.text("Süreçleri durdur", "Stop processes")
+        case .mixed: return language.text("Kapat ve durdur", "Close and stop")
         }
     }
 }
@@ -116,6 +117,7 @@ struct CloseReviewSheet: View {
     let retry: (Set<CloseTarget>) -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.appLanguage) private var language
     @AccessibilityFocusState private var headingFocused: Bool
 
     private var mode: CloseMode { CloseMode(review.requests) }
@@ -164,30 +166,37 @@ struct CloseReviewSheet: View {
 
     private var title: String {
         switch (review.stage, mode) {
-        case (.review, .closing): return "Kapatılacak hedefleri gözden geçirin"
-        case (.review, .stopping): return "Durdurulacak süreçleri gözden geçirin"
-        case (.review, .mixed): return "Kapatılacak ve durdurulacak hedefleri gözden geçirin"
-        case (.submitting, .closing): return "Kapatma sonuçları bekleniyor"
-        case (.submitting, .stopping): return "Durdurma sonuçları bekleniyor"
-        case (.submitting, .mixed): return "İşlem sonuçları bekleniyor"
-        case (.completed, .closing): return "Kapatma sonuçları"
-        case (.completed, .stopping): return "Durdurma sonuçları"
-        case (.completed, .mixed): return "İşlem sonuçları"
+        case (.review, .closing): return language.text("Kapatılacak hedefleri gözden geçirin", "Review targets to close")
+        case (.review, .stopping): return language.text("Durdurulacak süreçleri gözden geçirin", "Review processes to stop")
+        case (.review, .mixed): return language.text("Kapatılacak ve durdurulacak hedefleri gözden geçirin", "Review targets to close or stop")
+        case (.submitting, .closing): return language.text("Kapatma sonuçları bekleniyor", "Waiting for close results")
+        case (.submitting, .stopping): return language.text("Durdurma sonuçları bekleniyor", "Waiting for stop results")
+        case (.submitting, .mixed): return language.text("İşlem sonuçları bekleniyor", "Waiting for results")
+        case (.completed, .closing): return language.text("Kapatma sonuçları", "Close results")
+        case (.completed, .stopping): return language.text("Durdurma sonuçları", "Stop results")
+        case (.completed, .mixed): return language.text("İşlem sonuçları", "Results")
         }
     }
 
     private var summary: String {
+        let count = review.requests.count
+        let targetCount = language.text("\(count) hedef", count == 1 ? "1 target" : "\(count) targets")
         switch review.stage {
         case .review:
-            guard !review.requests.isEmpty else { return "Onaylanacak hedef kalmadı" }
-            let selected = "Listede \(review.requests.count) hedef var. Kaydedilmemiş çalışmalar ve devam eden işler etkilenebilir."
-            let signal = "Python süreçlerine SIGTERM gönderilir. Kayıt uyarısı görünmeyebilir."
+            guard count > 0 else { return language.text("Onaylanacak hedef kalmadı", "No targets left to confirm") }
+            let selected = language.text("Listede \(targetCount) var. Kaydedilmemiş çalışmalar ve devam eden işler etkilenebilir.",
+                                         "You selected \(targetCount). Unsaved work and running tasks may be affected.")
+            let signal = language.text("Python süreçlerine SIGTERM gönderilir. Kayıt uyarısı görünmeyebilir.",
+                                       "Python processes receive SIGTERM. A save prompt may not appear.")
             return mode == .closing ? selected : selected + "\n" + signal
         case .submitting:
-            return "\(review.results.count)/\(review.requests.count) hedefin sonucu alındı"
+            let finished = review.results.count
+            return language.text("\(finished)/\(count) hedefin sonucu alındı", "Results received for \(finished) of \(targetCount)")
         case .completed:
             let pending = review.results.values.count { $0.outcome.isPending }
-            return pending == 0 ? "\(review.requests.count) hedef" : "\(review.requests.count) hedef, \(pending) sonuç bekleniyor"
+            guard pending > 0 else { return targetCount }
+            let pendingCount = pending == 1 ? "1 result pending" : "\(pending) results pending"
+            return language.text("\(targetCount), \(pending) sonuç bekleniyor", "\(targetCount), \(pendingCount)")
         }
     }
 
@@ -198,9 +207,10 @@ struct CloseReviewSheet: View {
                 if review.stage == .review && !review.plan.outsideScope.isEmpty {
                     let visible = review.requests.filter { !review.plan.outsideScope.contains($0.id) }
                     if !visible.isEmpty {
-                        section("Geçerli görünümde", requests: visible)
+                        section(language.text("Geçerli görünümde", "In current view"), requests: visible)
                     }
-                    section("Görünüm dışında", requests: review.requests.filter { review.plan.outsideScope.contains($0.id) })
+                    section(language.text("Görünüm dışında", "Outside current view"),
+                            requests: review.requests.filter { review.plan.outsideScope.contains($0.id) })
                 } else {
                     rows(review.requests)
                 }
@@ -224,8 +234,9 @@ struct CloseReviewSheet: View {
             HStack(alignment: .center, spacing: 12) {
                 targetRow(request)
                 if review.stage == .review && review.plan.outsideScope.contains(request.id) {
-                    Button("Çıkar") { remove(request.id) }
-                        .accessibilityLabel("Seçimden çıkar — \(request.name) \(request.context ?? "")")
+                    let targetLabel = [request.name, request.context].compactMap { $0 }.joined(separator: ", ")
+                    Button(language.text("Çıkar", "Remove")) { remove(request.id) }
+                        .accessibilityLabel(language.text("Seçimden çıkar \(targetLabel)", "Remove \(targetLabel) from selection"))
                 }
             }
             .padding(.vertical, 9)
@@ -240,13 +251,14 @@ struct CloseReviewSheet: View {
                     .font(DashboardType.workTitle)
                 if mode == .mixed, review.stage == .review {
                     Spacer()
-                    Text(request.target.isProcess ? "Durdur" : "Kapat")
+                    Text(request.target.isProcess ? language.text("Durdur", "Stop") : language.text("Kapat", "Close"))
                         .font(DashboardType.annotation)
                         .foregroundStyle(palette.secondary)
                 }
             }
             if let group = request.displayGroup {
-                Text("\(group) grubu, \(request.name) uygulamasının tamamı")
+                Text(language.text("\(group) grubu, \(request.name) uygulamasının tamamı",
+                                   "\(group) group, entire \(request.name) application"))
                     .font(DashboardType.annotation)
                     .foregroundStyle(palette.secondary)
             }
@@ -257,7 +269,7 @@ struct CloseReviewSheet: View {
             }
             if review.stage == .review {
                 if review.plan.missing.contains(request.id) {
-                    Label("Son ölçümde listelenmiyor", systemImage: "questionmark.circle")
+                    Label(language.text("Son ölçümde listelenmiyor", "Absent from the last sample"), systemImage: "questionmark.circle")
                         .font(DashboardType.annotation)
                         .foregroundStyle(palette.secondary)
                 }
@@ -267,16 +279,16 @@ struct CloseReviewSheet: View {
                         .foregroundStyle(palette.decision)
                 }
             } else if let result = review.results[request.id] {
-                Label(result.outcome.title(for: request.target), systemImage: result.outcome.symbol)
+                Label(result.outcome.title(for: request.target, in: language), systemImage: result.outcome.symbol)
                     .font(DashboardType.body.weight(.semibold))
                     .foregroundStyle(result.outcome.needsAttention ? palette.decision : palette.ink)
-                if let detail = result.detail {
+                if let detail = result.detail(in: language) {
                     Text(detail)
                         .font(DashboardType.annotation)
                         .foregroundStyle(palette.secondary)
                 }
             } else {
-                Text("Sonuç bekleniyor")
+                Text(language.text("Sonuç bekleniyor", "Waiting for result"))
                     .font(DashboardType.annotation)
                     .foregroundStyle(palette.secondary)
             }
@@ -287,20 +299,28 @@ struct CloseReviewSheet: View {
 
     private var comparison: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("İşlem sonrası ölçüm")
+            Text(language.text("İşlem sonrası ölçüm", "Measurement after the action"))
                 .font(DashboardType.section)
                 .accessibilityAddTraits(.isHeader)
             if let after = review.followUp {
                 if let before = review.baseline {
                     let delta = Int64(clamping: after.usedRAM) - Int64(clamping: before.usedRAM)
-                    Text("Bellek baskısı \(before.pressureText) → \(after.pressureText), sistem RAM farkı \(DashboardFormat.delta(delta))")
-                    Text("Diğer sistem işleri de ölçümü etkileyebilir.")
+                    let beforeLevel = before.pressureText(in: language)
+                    let afterLevel = after.pressureText(in: language)
+                    let change = DashboardFormat.delta(delta, language: language)
+                    Text(language.text("Bellek baskısı \(beforeLevel) → \(afterLevel), sistem RAM farkı \(change)",
+                                       "Memory pressure \(beforeLevel) → \(afterLevel), system RAM change \(change)"))
+                        .accessibilityLabel(language.text("Bellek baskısı önce \(beforeLevel), sonra \(afterLevel). Sistem RAM farkı \(change)",
+                                                          "Memory pressure changed from \(beforeLevel) to \(afterLevel). System RAM change \(change)"))
+                    Text(language.text("Diğer sistem işleri de ölçümü etkileyebilir.", "Other system activity can affect this measurement."))
                 } else {
-                    Text("Bellek baskısı \(after.pressureText), kullanılan RAM \(DashboardFormat.memory(after.usedRAM) ?? "ölçülemedi")")
-                    Text("İşlem öncesi bellek ölçümü eksik")
+                    let level = after.pressureText(in: language)
+                    let used = DashboardFormat.memory(after.usedRAM, language: language) ?? language.text("ölçülemedi", "unavailable")
+                    Text(language.text("Bellek baskısı \(level), kullanılan RAM \(used)", "Memory pressure \(level), RAM used \(used)"))
+                    Text(language.text("İşlem öncesi bellek ölçümü eksik", "No memory sample from before the action"))
                 }
             } else {
-                Text("Sonraki tam bellek ölçümü bekleniyor")
+                Text(language.text("Sonraki tam bellek ölçümü bekleniyor", "Waiting for the next complete memory sample"))
             }
         }
         .font(DashboardType.annotation)
@@ -312,13 +332,13 @@ struct CloseReviewSheet: View {
             switch review.stage {
             case .review:
                 if !canSubmit {
-                    Text("Güncel ve tam süreç ölçümü bekleniyor")
+                    Text(language.text("Güncel ve tam süreç ölçümü bekleniyor", "Waiting for a current, complete process sample"))
                         .foregroundStyle(palette.secondary)
                 }
                 Spacer()
-                Button("Vazgeç", role: .cancel) { dismiss() }
+                Button(language.text("Vazgeç", "Cancel"), role: .cancel) { dismiss() }
                     .keyboardShortcut(.cancelAction)
-                Button(mode.confirmationTitle(count: review.requests.count), role: .destructive, action: send)
+                Button(mode.confirmationTitle(count: review.requests.count, in: language), role: .destructive, action: send)
                     .disabled(!canSubmit || review.requests.isEmpty)
             case .submitting:
                 ProgressView(value: Double(review.results.count), total: Double(review.requests.count))
@@ -326,11 +346,13 @@ struct CloseReviewSheet: View {
             case .completed:
                 let eligible = retryTargets
                 if !eligible.isEmpty {
-                    Button("\(eligible.count) hedefi yeniden seç") { retry(eligible) }
-                        .help("Hedefleri seçer. Yeni işlem için tekrar onay gerekir.")
+                    let count = eligible.count
+                    Button(language.text("\(count) hedefi yeniden seç", count == 1 ? "Reselect 1 target" : "Reselect \(count) targets")) { retry(eligible) }
+                        .help(language.text("Hedefleri seçer. Yeni işlem için tekrar onay gerekir.",
+                                            "Selects the targets for another review. Confirm the new action to proceed."))
                 }
                 Spacer()
-                Button("Tamam") { dismiss() }
+                Button(language.text("Tamam", "Done")) { dismiss() }
                     .keyboardShortcut(.defaultAction)
             }
         }
@@ -349,14 +371,14 @@ struct CloseReviewSheet: View {
 }
 
 private extension CloseOutcome {
-    func title(for target: CloseTarget) -> String {
-        guard target.isProcess else { return title }
+    func title(for target: CloseTarget, in language: AppLanguage) -> String {
+        guard target.isProcess else { return title(in: language) }
         switch self {
-        case .closed: return "Durdu"
-        case .alreadyClosed: return "Zaten durmuş"
-        case .failed: return "Durdurma tamamlanmadı"
-        case .identityChanged: return "Süreç kimliği değişti"
-        default: return title
+        case .closed: return language.text("Durdu", "Stopped")
+        case .alreadyClosed: return language.text("Zaten durmuş", "Already stopped")
+        case .failed: return language.text("Durdurma tamamlanmadı", "Could not stop process")
+        case .identityChanged: return language.text("Süreç kimliği değişti", "Process identity changed")
+        default: return title(in: language)
         }
     }
 

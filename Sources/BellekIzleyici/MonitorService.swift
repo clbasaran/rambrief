@@ -12,9 +12,10 @@ actor MonitorService {
     private var lastUptime: TimeInterval?
     private var lastPressureWasMissing = false
     private var generation = UUID()
-    private var lastCompleteGroups: (groups: [AssessedGroup], date: Date)?
+    private var lastCompleteGroups: (groups: [AssessedGroup], date: Date, language: AppLanguage)?
 
     func reset(for generation: UUID) async {
+        guard self.generation != generation else { return }
         self.generation = generation
         engine.reset()
         trends.reset()
@@ -25,12 +26,20 @@ actor MonitorService {
     }
 
     func read(
-        projectPaths: [String], quittableApplications: Set<Int32>, for generation: UUID
+        projectPaths: [String], quittableApplications: Set<Int32>, for generation: UUID, language: AppLanguage
     ) async -> MonitorReading? {
         guard self.generation == generation, !Task.isCancelled else { return nil }
-        let snapshot = await sampler.sample()
+        let snapshot = await AppLanguage.$current.withValue(language) { await sampler.sample() }
         guard self.generation == generation, !Task.isCancelled else { return nil }
 
+        return AppLanguage.$current.withValue(language) {
+            makeReading(snapshot, projectPaths: projectPaths, quittableApplications: quittableApplications, language: language)
+        }
+    }
+
+    private func makeReading(
+        _ snapshot: RawSnapshot, projectPaths: [String], quittableApplications: Set<Int32>, language: AppLanguage
+    ) -> MonitorReading {
         if snapshot.suspendedSincePreviousSample {
             engine.reset()
             trends.reset()
@@ -53,7 +62,8 @@ actor MonitorService {
         lastPressureWasMissing = snapshot.pressure == nil
 
         let complete = snapshot.processListStatus == .complete
-        let hasPartialGroups = snapshot.processListStatus == .partial && lastCompleteGroups == nil
+        let cachedGroups = lastCompleteGroups.flatMap { $0.language == language ? $0 : nil }
+        let hasPartialGroups = snapshot.processListStatus == .partial && cachedGroups == nil
         let observations = complete || hasPartialGroups ? grouping.groups(
             in: snapshot, projectPaths: projectPaths, quittableApplications: complete ? quittableApplications : []
         ) : []
@@ -66,10 +76,10 @@ actor MonitorService {
                 observations, pressure: snapshot.pressure, date: snapshot.date, uptime: snapshot.uptime
             ).map { AssessedGroup(group: $0.group, recommendation: $0.recommendation, memoryChange: change.groups[$0.id]) }
             groupsSampledAt = snapshot.date
-            if complete { lastCompleteGroups = (displayedGroups, snapshot.date) }
+            if complete { lastCompleteGroups = (displayedGroups, snapshot.date, language) }
         } else {
-            displayedGroups = lastCompleteGroups?.groups ?? []
-            groupsSampledAt = lastCompleteGroups?.date
+            displayedGroups = cachedGroups?.groups ?? []
+            groupsSampledAt = cachedGroups?.date
         }
         let coverage = ProcessCoverage(
             total: snapshot.processes.count, ramMeasured: snapshot.processes.count { $0.footprint != nil },
@@ -86,15 +96,19 @@ actor MonitorService {
         )
     }
 
-    func freshCloseRequests(projectPaths: [String], quittableApplications: Set<Int32>) async -> [CloseRequest]? {
+    func freshCloseRequests(
+        projectPaths: [String], quittableApplications: Set<Int32>, language: AppLanguage
+    ) async -> [CloseRequest]? {
         guard !Task.isCancelled else { return nil }
-        let snapshot = await closeSampler.sample(forClose: true)
+        let snapshot = await AppLanguage.$current.withValue(language) { await closeSampler.sample(forClose: true) }
         guard snapshot.processListStatus == .complete, !Task.isCancelled else { return nil }
-        let observations = grouping.groups(
-            in: snapshot, projectPaths: projectPaths, quittableApplications: quittableApplications
-        )
-        var detector = RecommendationEngine()
-        return detector.assess(observations, pressure: snapshot.pressure, date: snapshot.date, uptime: snapshot.uptime)
-            .compactMap(\.closeRequest)
+        return AppLanguage.$current.withValue(language) {
+            let observations = grouping.groups(
+                in: snapshot, projectPaths: projectPaths, quittableApplications: quittableApplications
+            )
+            var detector = RecommendationEngine()
+            return detector.assess(observations, pressure: snapshot.pressure, date: snapshot.date, uptime: snapshot.uptime)
+                .compactMap(\.closeRequest)
+        }
     }
 }

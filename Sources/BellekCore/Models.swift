@@ -77,6 +77,7 @@ public struct GroupObservation: Identifiable, Sendable {
     public let activityIdentity: String?
     public let closeUnavailableReason: String?
     public let memberIdentities: Set<ProcessIdentity>?
+    public let closeRiskIdentity: String?
 
     public init(
         id: String, kind: GroupKind, name: String, subtitle: String? = nil,
@@ -86,7 +87,7 @@ public struct GroupObservation: Identifiable, Sendable {
         idleEligible: Bool = false, projectNames: [String] = [], coverage: ProcessCoverage? = nil,
         closeTarget: CloseTarget? = nil, closeCaution: String? = nil, closeDisplayName: String? = nil,
         activityIdentity: String? = nil, closeUnavailableReason: String? = nil,
-        memberIdentities: Set<ProcessIdentity>? = nil
+        memberIdentities: Set<ProcessIdentity>? = nil, closeRiskIdentity: String? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -110,19 +111,22 @@ public struct GroupObservation: Identifiable, Sendable {
         self.activityIdentity = activityIdentity
         self.closeUnavailableReason = closeUnavailableReason
         self.memberIdentities = memberIdentities
+        self.closeRiskIdentity = closeRiskIdentity
     }
 }
 
 public enum RecommendationAction: CaseIterable, Hashable, Sendable {
     case keepOpen, wait, uncertain, considerClosing, noAction
 
-    public var title: String {
+    public var title: String { title(in: AppLanguage.current) }
+
+    public func title(in language: AppLanguage) -> String {
         switch self {
-        case .keepOpen: "Açık bırak"
-        case .wait: "Bekle"
-        case .uncertain: "Belirsiz"
-        case .considerClosing: "Kapatmayı düşünebilirsin"
-        case .noAction: "Müdahale gerekmiyor"
+        case .keepOpen: language.text("Açık bırak", "Keep open")
+        case .wait: language.text("Bekle", "Wait")
+        case .uncertain: language.text("Belirsiz", "Uncertain")
+        case .considerClosing: language.text("Kapatmayı düşünebilirsin", "Consider closing")
+        case .noAction: language.text("Müdahale gerekmiyor", "No action needed")
         }
     }
 }
@@ -149,7 +153,9 @@ public struct AssessedGroup: Identifiable, Sendable {
         self.memoryChange = memoryChange
     }
 
-    public var closeRequest: CloseRequest? {
+    public var closeRequest: CloseRequest? { closeRequest(in: AppLanguage.current) }
+
+    public func closeRequest(in language: AppLanguage) -> CloseRequest? {
         guard let target = group.closeTarget else { return nil }
         let caution: String?
         switch recommendation.action {
@@ -164,7 +170,9 @@ public struct AssessedGroup: Identifiable, Sendable {
             if group.subtitle?.contains("PID \(pid)") != true { labels.append("PID \(pid)") }
         case let .simulator(id, _, _, _):
             let shortID = String(id.uuidString.prefix(8))
-            if group.subtitle?.contains(shortID) != true { labels.append("Cihaz \(shortID)") }
+            if group.subtitle?.contains(shortID) != true {
+                labels.append(language.text("Cihaz \(shortID)", "Device \(shortID)"))
+            }
         }
         let actionName = group.closeDisplayName ?? group.name
         let activityCaution = group.activityIdentity == nil ? nil : group.uncertainty
@@ -172,10 +180,12 @@ public struct AssessedGroup: Identifiable, Sendable {
         let cautionText = cautions.enumerated().compactMap { index, text in
             cautions[..<index].contains(text) ? nil : text
         }.joined(separator: "\n")
-        let cautionKey = [
-            group.closeCaution.map { "scope:\($0)" }, group.activityIdentity.map { "job:\($0)" },
+        let risk = group.closeRiskIdentity ?? [
+            group.closeCaution.map { "scope:\($0)" },
             group.activeReason.map { "active:\($0)" }, group.uncertainty.map { "uncertain:\($0)" }
         ].compactMap { $0 }.joined(separator: "\n")
+        let cautionKey = [risk, group.activityIdentity.map { "job:\($0)" } ?? ""]
+            .filter { !$0.isEmpty }.joined(separator: "\n")
         return CloseRequest(
             target: target, name: actionName, context: labels.isEmpty ? nil : labels.joined(separator: ", "),
             caution: cautionText.isEmpty ? nil : cautionText, cautionIdentity: cautionKey,

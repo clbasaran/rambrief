@@ -441,7 +441,8 @@ public actor SystemSampler {
                 for index in 0..<min(size / stride, entries.count) {
                     let pid = entries[index].kp_proc.p_pid
                     guard unknown.remove(pid) != nil else { continue }
-                    let name = string(from: &entries[index].kp_proc.p_comm) ?? "Süreç \(pid)"
+                    let name = string(from: &entries[index].kp_proc.p_comm)
+                        ?? AppLanguage.current.text("Süreç \(pid)", "Process \(pid)")
                     let start = entries[index].kp_proc.p_un.__p_starttime
                     let date = start.tv_sec > 0 ? Date(timeIntervalSince1970: Double(start.tv_sec) + Double(start.tv_usec) / 1_000_000) : nil
                     result.append(RawProcess(pid: pid, parentPID: entries[index].kp_eproc.e_ppid, startedAt: date,
@@ -450,7 +451,10 @@ public actor SystemSampler {
                 return result
             }
         }
-        return pids.map { RawProcess(pid: $0, parentPID: 0, name: "Süreç \($0)", executable: executablePath($0)) }
+        return pids.map {
+            RawProcess(pid: $0, parentPID: 0, name: AppLanguage.current.text("Süreç \($0)", "Process \($0)"),
+                       executable: executablePath($0))
+        }
     }
 
     private static func string<T>(from storage: inout T) -> String? {

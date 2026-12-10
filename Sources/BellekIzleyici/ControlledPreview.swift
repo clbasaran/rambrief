@@ -4,15 +4,26 @@ import Foundation
 import SwiftUI
 
 struct ControlledPreviewWindow: View {
-    @State private var reading = ControlledPreview.reading
+    let language: AppLanguage
+    @State private var reading: MonitorReading
+
+    init(language: AppLanguage = .turkish) {
+        self.language = language
+        _reading = State(initialValue: ControlledPreview.reading(in: language))
+    }
 
     var body: some View {
         Dashboard(
             reading: reading,
-            projectNames: DashboardFormat.projectFolderLabels(["/örnek/mobil/Arayüz", "/örnek/web/Arayüz"]),
+            projectNames: DashboardFormat.projectFolderLabels(language == .turkish
+                ? ["/örnek/mobil/Arayüz", "/örnek/web/Arayüz"]
+                : ["/sample/mobile/Interface", "/sample/web/Interface"]),
             addProject: {}, removeProject: { _ in },
             closeGroups: close, checkPending: { _ in .closed }
         )
+        .onChange(of: language) { _, language in
+            reading = ControlledPreview.reading(in: language)
+        }
     }
 
     private func close(
@@ -70,65 +81,81 @@ enum ControlledPreview {
         .simulator(id: UUID(uuidString: uuid)!, launcherPID: pid, startedAt: startedAt, deviceSetPath: "/kontrollu-ornek")
     }
 
-    static let reading: MonitorReading = {
+    static func reading(in language: AppLanguage) -> MonitorReading {
+        AppLanguage.$current.withValue(language) { makeReading(language: language) }
+    }
+
+    private static func makeReading(language: AppLanguage) -> MonitorReading {
         let now = Date()
+        let bootTimeEvidence = language.text("Cihazın açılış saati doğrulandı", "The device’s boot time was verified")
+        let codexEvidence = language.text("Codex bağlantısı süreç ağacından doğrulandı", "The process tree confirms the link to Codex")
         let old = GroupObservation(
             id: "preview-active", kind: .simulator, name: "iPhone 13 mini",
             subtitle: "iOS 18.6", icon: .simulator, footprint: 2_523_201_536, cpu: 6.4,
             members: [
-                GroupMember(id: "runner", name: "XCTest Runner", detail: "Cihaz kimliği eşleşti", footprint: 742_391_808, cpu: 5.1),
+                GroupMember(id: "runner", name: "XCTest Runner", detail: language.text("Cihaz kimliği eşleşti", "The device ID matched"),
+                            footprint: 742_391_808, cpu: 5.1),
                 GroupMember(id: "springboard-old", name: "SpringBoard", footprint: 268_435_456, cpu: 0.2)
             ],
-            evidence: ["Cihaz kimliği test oturumuyla eşleşti"], startedAt: now.addingTimeInterval(-15 * 3_600),
-            activeReason: "Kıyı projesinin XCTest oturumu bu cihazda çalışıyor", projectNames: ["Kıyı"],
+            evidence: [language.text("Cihaz kimliği test oturumuyla eşleşti", "The device ID matches the test session")],
+            startedAt: now.addingTimeInterval(-15 * 3_600),
+            activeReason: language.text("Kıyı projesinin XCTest oturumu bu cihazda çalışıyor", "The Kıyı project’s XCTest session is running on this device"),
+            projectNames: ["Kıyı"],
             closeTarget: simulatorTarget("A1901602-8C15-46C7-9FA1-F46EFF317512", pid: 110, startedAt: now - 15 * 3_600)
         )
         let recent = GroupObservation(
             id: "preview-new", kind: .simulator, name: "iPhone 17 Pro Max",
             subtitle: "iOS 27.2", icon: .simulator, footprint: 1_278_541_824, cpu: 0.4,
             members: [GroupMember(id: "springboard-new", name: "SpringBoard", footprint: 233_832_448, cpu: 0.2)],
-            evidence: ["Cihazın açılış saati doğrulandı"], startedAt: now.addingTimeInterval(-120), idleEligible: true,
+            evidence: [bootTimeEvidence], startedAt: now.addingTimeInterval(-120), idleEligible: true,
             closeTarget: simulatorTarget("E3B5C6E2-D37F-46E1-ADE4-421269977208", pid: 120, startedAt: now - 120)
         )
         let idle = GroupObservation(
             id: "preview-idle", kind: .simulator, name: "iPhone 15",
             subtitle: "iOS 18.6", icon: .simulator, footprint: 5_892_000_000, cpu: 0.1,
             members: [GroupMember(id: "springboard-idle", name: "SpringBoard", footprint: 224_000_000, cpu: 0.1)],
-            evidence: ["Cihazın açılış saati doğrulandı"], startedAt: now.addingTimeInterval(-3 * 3_600), idleEligible: true,
+            evidence: [bootTimeEvidence], startedAt: now.addingTimeInterval(-3 * 3_600), idleEligible: true,
             closeTarget: simulatorTarget("8B50B7E4-F6CC-484C-8EDF-373869412465", pid: 130, startedAt: now - 3 * 3_600)
         )
         let build = GroupObservation(
             id: "preview-xcode", kind: .application, name: "Xcode",
             icon: .application(bundleIdentifier: "com.apple.dt.Xcode", executable: nil),
             footprint: 4_300_000_000, cpu: 182,
-            evidence: ["Proje yolu xcodebuild komutundaki çalışma alanıyla eşleşti"],
-            startedAt: now.addingTimeInterval(-800), activeReason: "Kıyı projesinin derlemesi sürüyor",
+            evidence: [language.text("Proje yolu xcodebuild komutundaki çalışma alanıyla eşleşti",
+                                     "The project path matches the workspace passed to xcodebuild")],
+            startedAt: now.addingTimeInterval(-800), activeReason: language.text("Kıyı projesinin derlemesi sürüyor", "The Kıyı project is building"),
             projectNames: ["Kıyı"], coverage: ProcessCoverage(total: 5, ramMeasured: 5, cpuMeasured: 5),
             closeTarget: .application(pid: 140, startedAt: now - 800)
         )
         let codex = GroupObservation(
             id: "preview-codex", kind: .application, name: "Codex",
             icon: .application(bundleIdentifier: nil, executable: nil), footprint: 2_420_000_000, cpu: 2.2,
-            evidence: ["Codex işleri ChatGPT uygulamasının süreç ağacında"], startedAt: now - 630,
+            evidence: [language.text("Codex işleri ChatGPT uygulamasının süreç ağacında", "Codex jobs are in the ChatGPT process tree")],
+            startedAt: now - 630,
             closeTarget: .application(pid: 145, startedAt: now - 630),
-            closeCaution: "ChatGPT’nin diğer pencereleri ve etkin işleri de etkilenebilir",
+            closeCaution: language.text("ChatGPT’nin diğer pencereleri ve etkin işleri de etkilenebilir",
+                                        "Other ChatGPT windows and active jobs may also be affected"),
             closeDisplayName: "ChatGPT"
         )
 
         let python = GroupObservation(
             id: "preview-python", kind: .work, name: "Python",
-            subtitle: "Codex MCP süreci, PID 150", icon: .terminal, footprint: 161_480_704, cpu: 0.2,
-            evidence: ["Codex bağlantısı süreç ağacından doğrulandı"], startedAt: now - 800,
+            subtitle: language.text("Codex MCP süreci, PID 150", "Codex MCP process, PID 150"),
+            icon: .terminal, footprint: 161_480_704, cpu: 0.2,
+            evidence: [codexEvidence], startedAt: now - 800,
             closeTarget: .process(pid: 150, startedAt: now - 800, executable: "/kontrollu-ornek/python3"),
-            closeCaution: "Bu süreç durursa bağlı Codex aracı ve devam eden araç çağrısı kesilebilir"
+            closeCaution: language.text("Bu süreç durursa bağlı Codex aracı ve devam eden araç çağrısı kesilebilir",
+                                        "Stopping this process may interrupt its Codex tool and any call in progress")
         )
 
         let secondPython = GroupObservation(
             id: "preview-python-secondary", kind: .work, name: "Python",
-            subtitle: "Codex arka plan süreci, PID 151", icon: .terminal, footprint: 103_809_024, cpu: 0,
-            evidence: ["Codex bağlantısı süreç ağacından doğrulandı"], startedAt: now - 780,
+            subtitle: language.text("Codex arka plan süreci, PID 151", "Codex background process, PID 151"),
+            icon: .terminal, footprint: 103_809_024, cpu: 0,
+            evidence: [codexEvidence], startedAt: now - 780,
             closeTarget: .process(pid: 151, startedAt: now - 780, executable: "/kontrollu-ornek/python3"),
-            closeCaution: "Bu süreç durursa onu kullanan Codex işi kesilebilir"
+            closeCaution: language.text("Bu süreç durursa onu kullanan Codex işi kesilebilir",
+                                        "Stopping this process may interrupt the Codex job using it")
         )
 
         var engine = RecommendationEngine()
@@ -162,6 +189,6 @@ enum ControlledPreview {
                 groupsSampledAt: now
             )
         )
-    }()
+    }
 }
 #endif

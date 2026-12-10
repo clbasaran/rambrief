@@ -21,6 +21,7 @@ struct WorkRow: View {
     let onFocus: (Bool) -> Void
     let toggle: () -> Void
 
+    @Environment(\.appLanguage) private var language
     @FocusState private var focused: Bool
     @FocusState private var closeFocused: Bool
     @State private var hovered = false
@@ -75,7 +76,8 @@ struct WorkRow: View {
         .onHover { hovered = $0 }
         .accessibilityLabel(group.name)
         .accessibilityValue(spokenDetails)
-        .accessibilityHint(expanded ? "Ayrıntıları gizler" : "Gözlemleri ve alt süreçleri gösterir")
+        .accessibilityHint(expanded ? language.text("Ayrıntıları gizler", "Hides details")
+            : language.text("Gözlemleri ve alt süreçleri gösterir", "Shows observations and child processes"))
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
@@ -83,17 +85,19 @@ struct WorkRow: View {
     private func closeSelection(_ control: WorkCloseControl) -> some View {
         if let selection = control.selection {
             let identity = control.identity ?? group.name
-            let action = control.stopsProcess ? "Durdurmak üzere seç" : "Kapatmak üzere seç"
+            let action = control.stopsProcess ? language.text("Durdurmak üzere seç", "Select to stop")
+                : language.text("Kapatmak üzere seç", "Select to close")
             Toggle("\(action) — \(identity)", isOn: selection)
                 .toggleStyle(.checkbox)
                 .labelsHidden()
                 .disabled(!control.enabled)
                 .focused($closeFocused)
-                .help(control.enabled ? action : "Güncel ve tam süreç ölçümü bekleniyor")
+                .help(control.enabled ? action
+                    : language.text("Güncel ve tam süreç ölçümü bekleniyor", "Waiting for a current, complete process sample"))
         } else if let reason = control.unavailableReason {
             Image(systemName: "minus.circle")
                 .foregroundStyle(palette.secondary)
-                .accessibilityLabel("\(group.name) seçilemiyor")
+                .accessibilityLabel(language.text("\(group.name) seçilemiyor", "\(group.name) cannot be selected"))
                 .accessibilityValue(reason)
                 .help(reason)
         } else {
@@ -147,7 +151,7 @@ struct WorkRow: View {
 
     private var status: some View {
         let action = item.recommendation.action
-        return Label(action.title, systemImage: action.symbol)
+        return Label(action.title(in: language), systemImage: action.symbol)
             .font(DashboardType.badge)
             .foregroundStyle(statusColor(action))
             .fixedSize()
@@ -159,22 +163,30 @@ struct WorkRow: View {
     }
 
     private var reason: String {
-        group.kind == .system ? group.evidence.first ?? "macOS tarafından yönetilen süreçler" : item.recommendation.reason
+        if group.kind == .system {
+            return group.evidence.first ?? language.text("macOS tarafından yönetilen süreçler", "Processes managed by macOS")
+        }
+        return item.recommendation.reason
     }
 
     private var context: String? {
         var pieces = [group.subtitle].compactMap { $0 }
         if group.kind == .simulator, let started = group.startedAt,
            (!live || item.recommendation.action != .wait),
-           let sampledAt, let age = DashboardFormat.uptime(started: started, sampled: sampledAt) {
+           let sampledAt, let age = DashboardFormat.uptime(started: started, sampled: sampledAt, language: language) {
             pieces.append(age)
         }
         let otherProjects = group.projectNames.filter { $0 != group.subtitle && $0 != group.name }
         pieces.append(contentsOf: otherProjects.prefix(2))
-        if otherProjects.count > 2 { pieces.append("\(otherProjects.count - 2) proje daha") }
+        if otherProjects.count > 2 {
+            let remaining = otherProjects.count - 2
+            pieces.append(language.text("\(remaining) proje daha", remaining == 1 ? "1 more project" : "\(remaining) more projects"))
+        }
         if !showsRecommendation && group.kind != .system {
             if let job = group.members.first(where: { $0.id.hasPrefix("job:") })?.name { pieces.append(job) }
-            if pieces.isEmpty, let total = group.coverage?.total, total > 0 { pieces.append("\(total) süreç") }
+            if pieces.isEmpty, let total = group.coverage?.total, total > 0 {
+                pieces.append(language.text("\(total) süreç", total == 1 ? "1 process" : "\(total) processes"))
+            }
         }
         return pieces.isEmpty ? nil : pieces.joined(separator: ", ")
     }
@@ -191,16 +203,17 @@ struct WorkRow: View {
         if group.kind == .system { return nil }
         guard let change = item.memoryChange else { return nil }
         switch change.basis {
-        case .comparable: return "\(DashboardFormat.delta(change.bytes)) / \(DashboardFormat.span(change.observedFor))"
-        case .membershipChanged: return "Grup üyeliği değişti"
-        case .unverified: return "Süreçler karşılaştırılamadı"
+        case .comparable:
+            return "\(DashboardFormat.delta(change.bytes, language: language)) / \(DashboardFormat.span(change.observedFor, language: language))"
+        case .membershipChanged: return language.text("Grup üyeliği değişti", "Membership changed")
+        case .unverified: return language.text("Süreçler karşılaştırılamadı", "Not comparable")
         }
     }
 
     private var metrics: some View {
         HStack(alignment: .top, spacing: DashboardLayout.metricGap) {
             WorkMetric(
-                value: DashboardFormat.memory(group.footprint),
+                value: DashboardFormat.memory(group.footprint, language: language),
                 label: "RAM",
                 width: DashboardLayout.memoryColumn,
                 palette: palette,
@@ -208,30 +221,33 @@ struct WorkRow: View {
                 estimated: true,
                 note: memoryChange
             )
-            .help("Yaklaşık fiziksel bellek ayak izi ve gözlem süresindeki değişim")
+            .help(language.text("Yaklaşık fiziksel bellek ayak izi ve gözlem süresindeki değişim", "Approximate physical memory footprint and change over the observation period"))
             WorkMetric(
-                value: DashboardFormat.cpu(group.cpu),
+                value: DashboardFormat.cpu(group.cpu, language: language),
                 label: "CPU",
                 width: DashboardLayout.cpuColumn,
                 palette: palette,
                 coverage: cpuCoverage
             )
-            .help("Yüzde 100 bir işlemci çekirdeğine karşılık gelir")
+            .help(language.text("Yüzde 100 bir işlemci çekirdeğine karşılık gelir", "100% corresponds to one processor core"))
         }
     }
 
     private var spokenDetails: String {
-        [
-            live ? nil : "Son ölçüm",
+        let unavailable = language.text("ölçülemedi", "unavailable")
+        let memory = DashboardFormat.memory(group.footprint, language: language) ?? unavailable
+        let cpu = DashboardFormat.cpu(group.cpu, language: language) ?? unavailable
+        return [
+            live ? nil : language.text("Son ölçüm", "Last sample"),
             context,
-            live && showsRecommendation ? item.recommendation.action.title : nil,
+            live && showsRecommendation ? item.recommendation.action.title(in: language) : nil,
             (live && showsRecommendation) || group.kind == .system ? reason : nil,
-            "Yaklaşık RAM \(DashboardFormat.memory(group.footprint) ?? "ölçülemedi")",
-            ramCoverage?.spoken,
-            memoryChange.map { "RAM değişimi \($0)" },
-            "Tek mantıksal çekirdeğe göre CPU \(DashboardFormat.cpu(group.cpu) ?? "ölçülemedi")",
-            cpuCoverage?.spoken,
-            expanded ? "Ayrıntılar açık" : "Ayrıntılar kapalı"
+            language.text("Yaklaşık RAM \(memory)", "Approximate RAM \(memory)"),
+            ramCoverage?.spoken(in: language),
+            memoryChange.map { language.text("RAM değişimi \($0)", "RAM change \($0)") },
+            language.text("Tek mantıksal çekirdeğe göre CPU \(cpu)", "CPU relative to one logical core \(cpu)"),
+            cpuCoverage?.spoken(in: language),
+            expanded ? language.text("Ayrıntılar açık", "Details expanded") : language.text("Ayrıntılar kapalı", "Details collapsed")
         ].compactMap { $0 }.joined(separator: ". ")
     }
 
@@ -242,7 +258,8 @@ struct WorkRow: View {
             if !group.evidence.isEmpty || group.inaccessibleCount > 0 || group.uncertainty != nil
                 || eligibility != nil || change?.basis == .membershipChanged {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(live ? "Gözlemler" : "Son ölçümdeki gözlemler")
+                    Text(live ? language.text("Gözlemler", "Observations")
+                         : language.text("Son ölçümdeki gözlemler", "Observations from the last sample"))
                         .font(DashboardType.section)
                         .accessibilityAddTraits(.isHeader)
                     ForEach(Array(group.evidence.enumerated()), id: \.offset) { _, evidence in
@@ -253,24 +270,31 @@ struct WorkRow: View {
                         observation(uncertainty)
                     }
                     if group.inaccessibleCount > 0 {
-                        observation("\(group.inaccessibleCount) sürecin fiziksel bellek ayak izi ölçülemedi")
+                        let count = group.inaccessibleCount
+                        let processes = count == 1 ? "1 process" : "\(count) processes"
+                        observation(language.text("\(count) sürecin fiziksel bellek ayak izi ölçülemedi",
+                                                  "Physical memory footprint unavailable for \(processes)"))
                     }
                     if let cpuCoverage, cpuCoverage.partial {
-                        observation("CPU ölçümü \(cpuCoverage.measured) / \(cpuCoverage.total) süreçte var")
+                        observation(language.text("CPU ölçümü \(cpuCoverage.measured) / \(cpuCoverage.total) süreçte var",
+                                                  "CPU measurement coverage \(cpuCoverage.measured)/\(cpuCoverage.total)"))
                     }
                     if let change, change.basis == .membershipChanged {
-                        observation("Grubun süreçleri değişti. \(DashboardFormat.span(change.observedFor)) içinde toplam RAM değişimi \(DashboardFormat.delta(change.bytes))")
+                        let interval = DashboardFormat.span(change.observedFor, language: language)
+                        let delta = DashboardFormat.delta(change.bytes, language: language)
+                        observation(language.text("Grubun süreçleri değişti. \(interval) içinde toplam RAM değişimi \(delta)",
+                                                  "Group membership changed. Total RAM change over \(interval) was \(delta)."))
                     }
                     if let eligibility { observation(eligibility) }
                 }
             }
             if group.members.isEmpty {
-                Text("Bu grupta süreç ayrıntısı okunamadı")
+                Text(language.text("Bu grupta süreç ayrıntısı okunamadı", "Process details unavailable for this group"))
                     .font(DashboardType.body)
                     .foregroundStyle(palette.secondary)
             } else {
                 VStack(alignment: .leading, spacing: 5) {
-                    Text("Alt süreçler")
+                    Text(language.text("Alt süreçler", "Child processes"))
                         .font(DashboardType.section)
                         .accessibilityAddTraits(.isHeader)
                     LazyVStack(spacing: 0) {
@@ -328,6 +352,7 @@ private struct WorkMember: View {
     let member: GroupMember
     let palette: ConsolePalette
     var depth = 0
+    @Environment(\.appLanguage) private var language
 
     var body: some View {
         DashboardRule(palette: palette)
@@ -343,11 +368,11 @@ private struct WorkMember: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: DashboardLayout.metricGap) {
-                WorkMetric(value: DashboardFormat.memory(member.footprint), label: "RAM",
+                WorkMetric(value: DashboardFormat.memory(member.footprint, language: language), label: "RAM",
                            width: DashboardLayout.memoryColumn, palette: palette,
                            coverage: member.coverage.map { MetricCoverage(measured: $0.ramMeasured, total: $0.total) },
                            compact: true)
-                WorkMetric(value: DashboardFormat.cpu(member.cpu), label: "CPU",
+                WorkMetric(value: DashboardFormat.cpu(member.cpu, language: language), label: "CPU",
                            width: DashboardLayout.cpuColumn, palette: palette,
                            coverage: member.coverage.map { MetricCoverage(measured: $0.cpuMeasured, total: $0.total) },
                            compact: true)
@@ -367,7 +392,9 @@ private struct MetricCoverage {
     let total: Int
 
     var partial: Bool { total > 0 && measured < total }
-    var spoken: String? { partial ? "\(total) süreçten \(measured) tanesi ölçüldü" : nil }
+    func spoken(in language: AppLanguage) -> String? {
+        partial ? language.text("\(total) süreçten \(measured) tanesi ölçüldü", "Process coverage \(measured) of \(total)") : nil
+    }
 }
 
 private struct WorkMetric: View {
@@ -379,24 +406,28 @@ private struct WorkMetric: View {
     var estimated = false
     var note: String?
     var compact = false
+    @Environment(\.appLanguage) private var language
+
+    private var unavailable: String { language.text("Ölçülemedi", "Unavailable") }
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 2) {
-            Text(value ?? "Ölçülemedi")
+            Text(value ?? unavailable)
                 .font(value == nil ? DashboardType.annotation : compact ? DashboardType.smallReading : DashboardType.reading)
                 .monospacedDigit()
                 .foregroundStyle(value == nil ? palette.secondary : palette.ink)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
             if let coverage, coverage.partial {
-                annotation("\(value == nil ? label : "Kısmi \(label)") \(coverage.measured)/\(coverage.total)")
+                let caption = value == nil ? label : language.text("Kısmi \(label)", "Partial \(label)")
+                annotation("\(caption) \(coverage.measured)/\(coverage.total)")
             }
             if let note { annotation(note) }
         }
         .frame(width: width, alignment: .trailing)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(estimated ? "Yaklaşık \(label)" : label)
-        .accessibilityValue([value ?? "Ölçülemedi", coverage?.spoken, note].compactMap { $0 }.joined(separator: ". "))
+        .accessibilityLabel(estimated ? language.text("Yaklaşık \(label)", "Approximate \(label)") : label)
+        .accessibilityValue([value ?? unavailable, coverage?.spoken(in: language), note].compactMap { $0 }.joined(separator: ". "))
     }
 
     private func annotation(_ text: String) -> some View {
