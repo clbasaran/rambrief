@@ -125,6 +125,19 @@ struct RecommendationTests {
         #expect(result.first?.recommendation.action == .noAction)
     }
 
+    @Test func periodicBurstsAreNotQuietButOneSpikeIsTolerated() {
+        for interval in [1, 2, 100] {
+            var engine = RecommendationEngine()
+            var result = assess(simulator(age: 54_000), at: 0, with: &engine)
+            for i in 1...40 {
+                let high = (i - 1) % interval == 0
+                result = assess(simulator(age: 54_000, cpu: high ? 95 : 0.1), at: i * 3, with: &engine)
+            }
+            #expect(result.action == (interval == 100 ? .considerClosing : .uncertain))
+            #expect(result.repeatedActivity == (interval != 100))
+        }
+    }
+
     private func simulator(
         age: TimeInterval, cpu: Double? = 0.2, active: String? = nil, uncertainty: String? = nil
     ) -> GroupObservation {

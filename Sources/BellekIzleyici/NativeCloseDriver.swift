@@ -17,7 +17,28 @@ actor NativeCloseDriver {
 
     private var actionsInProgress = Set<CloseTarget>()
     private var simulatorCommandsInProgress = Set<CloseTarget>()
+
+    static func commandStatus(elapsed: Duration) -> CloseOutcome {
+        elapsed >= .seconds(25) ? .simulatorTimedOut : .pending
+    }
+
+    private func commandRunning(_ target: CloseTarget) -> Bool {
+        guard case let .simulator(id, _, _, path) = target else { return false }
+        return simulatorCommandsInProgress.contains {
+            guard case let .simulator(otherID, _, _, otherPath) = $0 else { return false }
+            return id == otherID && path == otherPath
+        }
+    }
     private var pendingSince: [CloseTarget: ContinuousClock.Instant] = [:]
+    init() {}
+
+    #if DEBUG
+    init(stalled target: CloseTarget, elapsed: Duration) {
+        pendingSince[target] = ContinuousClock.now.advanced(by: .zero - elapsed)
+        simulatorCommandsInProgress.insert(target)
+    }
+    #endif
+
     private static let protectedApplicationIDs: Set<String> = [
         "com.apple.finder", "com.apple.dock", "com.apple.loginwindow", "com.apple.systemuiserver",
         "com.apple.controlcenter", "com.apple.notificationcenterui", "com.apple.windowmanager",
@@ -38,11 +59,12 @@ actor NativeCloseDriver {
         pendingSince = pendingSince.filter {
             $0.key == target || simulatorCommandsInProgress.contains($0.key) || $0.value.duration(to: now) < .seconds(120)
         }
+        if commandRunning(target) && pendingSince[target] == nil { return .unavailable }
         if pendingSince[target] != nil {
             let status = await checkPending(target)
             guard status == .stillRunning else { return status }
         }
-        guard !simulatorCommandsInProgress.contains(target), actionsInProgress.insert(target).inserted else {
+        guard !commandRunning(target), actionsInProgress.insert(target).inserted else {
             return target.isProcess ? .processPending : .pending
         }
         defer { actionsInProgress.remove(target) }
@@ -66,6 +88,17 @@ actor NativeCloseDriver {
 
     func checkPending(_ target: CloseTarget) async -> CloseOutcome {
         guard let sent = pendingSince[target] else { return .unavailable }
+        if commandRunning(target) {
+            let status = Self.commandStatus(elapsed: sent.duration(to: .now))
+            guard status == .simulatorTimedOut else { return status }
+            // Only inspect the recorded launcher's identity. No second simctl
+            // operation is necessary while the original command is outstanding.
+            if case let .simulator(_, pid, startedAt, _) = target {
+                let identity = SystemSampler.processCloseIdentity(pid: pid, startedAt: startedAt)
+                if identity == .matches { return .simulatorStillBooted }
+            }
+            return status
+        }
         let identity: SystemSampler.CloseIdentity
         switch target {
         case let .application(pid, startedAt), let .simulator(_, pid, startedAt, _):
@@ -77,7 +110,6 @@ actor NativeCloseDriver {
         switch identity {
         case .ended, .changed:
             if case let .simulator(id, _, _, deviceSetPath) = target {
-                guard !simulatorCommandsInProgress.contains(target) else { return .pending }
                 let state: String?
                 if let tool = SimctlTool.resolve() {
                     state = await Self.simulatorState(id: id, deviceSetPath: deviceSetPath, tool: tool)
@@ -104,8 +136,7 @@ actor NativeCloseDriver {
         case .matches, .unavailable:
             break
         }
-        guard !simulatorCommandsInProgress.contains(target),
-              sent.duration(to: .now) >= .seconds(25) else {
+        guard sent.duration(to: .now) >= .seconds(25) else {
             return target.isProcess ? .processPending : .pending
         }
         pendingSince.removeValue(forKey: target)
@@ -218,6 +249,7 @@ actor NativeCloseDriver {
         case .unavailable: return .unavailable
         }
 
+        guard !commandRunning(target) else { return .unavailable }
         simulatorCommandsInProgress.insert(target)
         let result = await Self.runSimctl(tool, arguments: ["--set", deviceSetPath, "shutdown", id.uuidString],
                                           timeout: .seconds(6), captureOutput: false) { [weak self] in

@@ -24,14 +24,14 @@ struct Dashboard: View {
     @State private var focusedGroup: String?
     @State private var selectedForClosure: [CloseTarget: CloseRequest] = [:]
     @State private var closeReview: CloseReview?
-    @State private var lastCloseReview: CloseReview?
+    @State private var history = ReviewHistory()
     @State private var closeRunning = false
     @State private var pendingClose: [CloseTarget: PendingClosure] = [:]
     @State private var showUnavailable = false
 
     private var palette: ConsolePalette { ConsolePalette(dark: colorScheme == .dark) }
     private var live: Bool { monitoringState == .live }
-    private var currentProcessList: Bool { live && reading?.processList.status == .complete }
+    var currentProcessList: Bool { live && reading?.processList.status == .complete }
 
     var body: some View {
         let sorted = visibleGroups
@@ -68,7 +68,7 @@ struct Dashboard: View {
         .sheet(item: $closeReview) { review in
             CloseReviewSheet(
                 review: review, canSubmit: currentProcessList, eligibleForRetry: Set(availableCloseRequests.map(\.id)),
-                palette: palette, submit: submitClose, remove: removeFromReview, retry: prepareRetry
+                palette: palette, submit: submitClose, remove: removeFromReview, retry: prepareRetry, checkStatus: checkStatus
             )
         }
         .task(id: PendingCheckKey(active: live && !closeRunning, targets: Set(pendingClose.keys))) {
@@ -76,7 +76,8 @@ struct Dashboard: View {
         }
         .onChange(of: reading?.date) { _, _ in
             guard currentProcessList, let reading else { return }
-            lastCloseReview?.recordFollowUp(reading)
+            closeReview?.excludeMissing(Set(availableCloseRequests.map(\.id)))
+            for review in history.reviews { review.recordFollowUp(reading) }
         }
         .onChange(of: language) { _, _ in
             if closeReview?.stage == .review { closeReview = nil }
@@ -127,7 +128,7 @@ struct Dashboard: View {
                     .disabled(!canReview)
                 }
                 .controlSize(.large)
-                if (currentProcessList && !skipped.isEmpty) || lastCloseReview != nil || !pendingClose.isEmpty {
+                if (currentProcessList && !skipped.isEmpty) || !history.reviews.isEmpty || !pendingClose.isEmpty {
                     HStack(spacing: 8) {
                         if currentProcessList, !skipped.isEmpty {
                             Button(language.text("\(skipped.count) satır seçilemez", "Unavailable rows (\(skipped.count))")) { showUnavailable.toggle() }
@@ -136,15 +137,18 @@ struct Dashboard: View {
                                     unavailableSummary(reasons: reasons)
                                 }
                         }
-                        if !pendingClose.isEmpty {
-                            Text(language.text("\(pendingClose.count) hedefin sonucu bekleniyor", "Pending results (\(pendingClose.count))"))
-                                .foregroundStyle(palette.secondary)
-                        }
                         Spacer(minLength: 0)
-                        if let lastCloseReview {
-                            Button(language.text("Son işlem sonuçları", "Last action results")) { closeReview = lastCloseReview }
-                                .buttonStyle(.link)
-                                .disabled(closeRunning)
+                        if !history.reviews.isEmpty {
+                            Menu(language.text("İşlem geçmişi · \(pendingClose.count) bekleyen", "History · \(pendingClose.count) pending")) {
+                                ForEach(history.reviews) { review in
+                                    let time = review.created.formatted(date: .omitted, time: .standard)
+                                    let name = review.requests.first?.name ?? ""
+                                    let status = language.text("\(review.unresolved) bekleyen", "\(review.unresolved) pending")
+                                    Button("\(time) · \(name) (\(review.requests.count)) · \(status)") { closeReview = review }
+                                }
+                            }
+                            .fixedSize()
+                            .disabled(closeRunning)
                         }
                     }
                 }
@@ -247,27 +251,40 @@ struct Dashboard: View {
         closeRunning = true
         defer { closeRunning = false }
         let results = await closeGroups(requests, progress)
-        for result in results where result.outcome.isPending {
+        for result in results where result.outcome.isPending || result.outcome.needsStatusCheck {
             pendingClose[result.id] = PendingClosure(result: result, review: closeReview)
         }
         selectedForClosure.removeAll()
-        lastCloseReview = closeReview
+        history.add(closeReview)
         return results
     }
 
     private func watchPendingClosures() async {
         guard live, !closeRunning, let checkPending else { return }
-        while !Task.isCancelled, !pendingClose.isEmpty {
+        while !Task.isCancelled {
+            let automatic = pendingClose.values.filter { $0.result.outcome.isPending }
+            guard !automatic.isEmpty else { return }
             do { try await Task.sleep(for: .seconds(3)) } catch { return }
-            for pending in Array(pendingClose.values) {
-                let previous = pending.result
-                let outcome = await checkPending(previous.id)
+            for pending in automatic {
                 guard !Task.isCancelled else { return }
-                if !outcome.isPending, pendingClose.removeValue(forKey: previous.id) != nil {
-                    pending.review.reconcile(CloseResult(request: previous.request, outcome: outcome))
-                }
+                await refreshStatus(pending, using: checkPending)
             }
         }
+    }
+
+    private func checkStatus(_ target: CloseTarget) {
+        guard let pending = pendingClose[target], let checkPending else { return }
+        Task { await refreshStatus(pending, using: checkPending) }
+    }
+
+    private func refreshStatus(_ pending: PendingClosure, using check: (CloseTarget) async -> CloseOutcome) async {
+        let previous = pending.result
+        let outcome = await check(previous.id)
+        guard pendingClose[previous.id]?.review === pending.review, !outcome.isPending else { return }
+        let result = CloseResult(request: previous.request, outcome: outcome)
+        pendingClose[previous.id] = outcome.needsStatusCheck ? PendingClosure(result: result, review: pending.review) : nil
+        pending.review.reconcile(result)
+        history.add(pending.review)
     }
 
     private var controls: some View {
@@ -300,9 +317,8 @@ struct Dashboard: View {
             decisionPicker
                 .frame(maxWidth: 700, alignment: .leading)
                 .padding(.bottom, 7)
-            if order == .growth, live, !visibleGroups.isEmpty,
-               !visibleGroups.contains(where: { $0.memoryChange?.basis == .comparable }) {
-                Text(language.text("RAM değişimi için en az 15 sn kesintisiz ve tam ölçüm gerekiyor", "RAM change needs at least 15 seconds of complete, uninterrupted measurements"))
+            if order == .growth, currentProcessList, let notice = GrowthNotice.reason(visibleGroups) {
+                Text(notice.text(language))
                     .foregroundStyle(palette.secondary)
                     .padding(.bottom, 6)
             }
@@ -351,17 +367,17 @@ struct Dashboard: View {
 
     private var decisionPicker: some View {
         let measuredGroups = searchedGroups
-        return Picker(language.text("Öneriye göre süz", "Filter by recommendation"), selection: $scope) {
+        return Picker(language.text("Öneriye göre süz", "Filter by recommendation"), selection: currentProcessList ? $scope : .constant(.all)) {
             ForEach(DecisionScope.allCases) { choice in
                 let count = measuredGroups.count { choice.includes($0) }
                 let title = choice.title(in: language)
-                Text(live && reading != nil && choice != .all ? "\(title) (\(count))" : title)
+                Text(currentProcessList && choice != .all ? "\(title) (\(count))" : title)
                     .tag(choice)
             }
         }
         .pickerStyle(.segmented)
         .labelsHidden()
-        .disabled(!live || reading == nil)
+        .disabled(!currentProcessList)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -477,28 +493,11 @@ struct Dashboard: View {
 
     private var searchedGroups: [AssessedGroup] {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return (reading?.groups ?? []).filter { matches($0.group, term: term) }
+        return (reading?.groups ?? []).filter { WorkSearch.match($0.group, term, language) != nil }
     }
 
     private var visibleGroups: [AssessedGroup] {
-        searchedGroups.filter { scope.includes($0) }.sorted { order.precedes($0, $1, in: language) }
-    }
-
-    private func matches(_ group: GroupObservation, term: String) -> Bool {
-        if term.isEmpty { return true }
-        let verifiedJobs = group.members.lazy.filter { $0.id.hasPrefix("job:") }.map(\.name)
-        var labels = [group.name, group.subtitle ?? ""] + group.projectNames + verifiedJobs
-        switch group.closeTarget {
-        case let .application(pid, _), let .process(pid, _, _):
-            labels.append("PID \(pid)")
-        case let .simulator(id, _, _, _):
-            labels.append(id.uuidString)
-        case nil:
-            break
-        }
-        return labels.contains {
-            $0.range(of: term, options: [.caseInsensitive, .diacriticInsensitive], locale: language.locale) != nil
-        }
+        searchedGroups.filter { !currentProcessList || scope.includes($0) }.sorted { order.precedes($0, $1, in: language) }
     }
 
     private func preservingOrder(in groups: [AssessedGroup], ids: Set<String>) -> Bool {
@@ -535,6 +534,7 @@ struct Dashboard: View {
                                     selected: selection == item.id,
                                     palette: palette,
                                     closeControl: closeControl(for: item),
+                                    matchContext: WorkSearch.match(item.group, query, language),
                                     onFocus: { focused in
                                         if focused { focusedGroup = item.id }
                                         else if focusedGroup == item.id { focusedGroup = nil }
@@ -612,7 +612,7 @@ struct Dashboard: View {
         if reading == nil { return language.text("İlk süreç ölçümü bekleniyor", "Waiting for the first process sample") }
         if !query.isEmpty { return language.text("Aramayla eşleşen iş grubu bulunamadı", "No work groups match your search") }
         if scope != .all {
-            return live ? scope.emptyTitle(in: language)
+            return currentProcessList ? scope.emptyTitle(in: language)
                 : language.text("Son ölçümde bu süzgeçle eşleşen iş yok", "No work groups matched this filter in the last sample")
         }
         return language.text("İş grubu okunamadı", "Work groups unavailable")

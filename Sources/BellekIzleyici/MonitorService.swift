@@ -11,6 +11,7 @@ actor MonitorService {
     private var segment = 0
     private var lastUptime: TimeInterval?
     private var lastPressureWasMissing = false
+    private var recentAdvice: [CloseTarget: Recommendation] = [:]
     private var generation = UUID()
     private var lastCompleteGroups: (groups: [AssessedGroup], date: Date, language: AppLanguage)?
 
@@ -20,6 +21,7 @@ actor MonitorService {
         engine.reset()
         trends.reset()
         segment += 1
+        recentAdvice.removeAll()
         lastUptime = nil
         lastPressureWasMissing = false
         await sampler.reset()
@@ -37,7 +39,7 @@ actor MonitorService {
         }
     }
 
-    private func makeReading(
+    func makeReading(
         _ snapshot: RawSnapshot, projectPaths: [String], quittableApplications: Set<Int32>, language: AppLanguage
     ) -> MonitorReading {
         if snapshot.suspendedSincePreviousSample {
@@ -81,6 +83,12 @@ actor MonitorService {
             displayedGroups = cachedGroups?.groups ?? []
             groupsSampledAt = cachedGroups?.date
         }
+        recentAdvice.removeAll(keepingCapacity: true)
+        if complete {
+            for item in displayedGroups where item.group.kind == .simulator {
+                if let target = item.group.closeTarget { recentAdvice[target] = item.recommendation }
+            }
+        }
         let coverage = ProcessCoverage(
             total: snapshot.processes.count, ramMeasured: snapshot.processes.count { $0.footprint != nil },
             cpuMeasured: snapshot.processes.count { $0.cpu != nil }
@@ -106,9 +114,22 @@ actor MonitorService {
             let observations = grouping.groups(
                 in: snapshot, projectPaths: projectPaths, quittableApplications: quittableApplications
             )
-            var detector = RecommendationEngine()
-            return detector.assess(observations, pressure: snapshot.pressure, date: snapshot.date, uptime: snapshot.uptime)
-                .compactMap(\.closeRequest)
+            return validatedRequests(observations, snapshot: snapshot)
+        }
+    }
+
+    func validatedRequests(_ observations: [GroupObservation], snapshot: RawSnapshot) -> [CloseRequest] {
+        // A separate close sampler has no continuous CPU baseline. Only reuse the
+        // monitor's decision for the same boot and keep fresh activity evidence.
+        var detector = RecommendationEngine()
+        let fresh = detector.assess(observations, pressure: snapshot.pressure, date: snapshot.date, uptime: snapshot.uptime)
+        return fresh.compactMap { item in
+            guard let target = item.group.closeTarget, target.isSimulator else { return item.closeRequest }
+            guard let lastUptime, abs(snapshot.uptime - lastUptime) <= RecommendationEngine.maximumSampleGap,
+                  let advice = recentAdvice[target] else { return nil }
+            guard item.group.idleEligible, item.group.activeReason == nil, item.group.uncertainty == nil,
+                  advice.action != .keepOpen else { return item.closeRequest }
+            return AssessedGroup(group: item.group, recommendation: advice).closeRequest
         }
     }
 }

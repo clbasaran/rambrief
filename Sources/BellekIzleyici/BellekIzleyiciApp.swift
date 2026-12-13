@@ -5,7 +5,7 @@ import SwiftUI
 @main
 struct BellekIzleyiciApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-    @AppStorage("InterfaceLanguage") private var language: AppLanguage = .turkish
+    @AppStorage("InterfaceLanguage") private var language: AppLanguage = .initial()
 
     var body: some Scene {
         Window(windowTitle, id: "ram-brief") {
@@ -55,7 +55,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
 @MainActor
 @Observable
-private final class MonitorModel {
+final class MonitorModel {
     private static let projectKey = "MonitoredProjectFolders"
     private let service = MonitorService()
     private let closeDriver = NativeCloseDriver()
@@ -161,11 +161,12 @@ private final class MonitorModel {
     }
 
     private func freshCloseRequests(language: AppLanguage) async -> [CloseRequest]? {
-        guard isAwake, !Task.isCancelled else { return nil }
+        let token = generation
+        guard isAwake, monitoringState == .live, reading?.processList.status == .complete, !Task.isCancelled else { return nil }
         let request = await service.freshCloseRequests(
             projectPaths: projectPaths, quittableApplications: NativeCloseDriver.availableApplicationPIDs(), language: language
         )
-        return isAwake && !Task.isCancelled ? request : nil
+        return generation == token && monitoringState == .live && reading?.processList.status == .complete && isAwake && !Task.isCancelled ? request : nil
     }
 
     func checkPending(_ target: CloseTarget) async -> CloseOutcome {

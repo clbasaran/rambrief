@@ -48,12 +48,14 @@ public struct CloseRequest: Identifiable, Hashable, Sendable {
     public let displayGroup: String?
     public let context: String?
     public let caution: String?
+    public let action: RecommendationAction?
     fileprivate let cautionIdentity: String?
 
     public init(
-        target: CloseTarget, name: String, context: String? = nil, caution: String? = nil,
+        target: CloseTarget, name: String, action: RecommendationAction? = nil, context: String? = nil, caution: String? = nil,
         cautionIdentity: String? = nil, displayGroup: String? = nil
     ) {
+        self.action = action
         self.target = target
         self.name = name
         self.displayGroup = displayGroup
@@ -65,7 +67,9 @@ public struct CloseRequest: Identifiable, Hashable, Sendable {
 
 public enum CloseOutcome: String, Sendable {
     case closed, alreadyClosed, identityChanged, unavailable, rejected, pending, processPending, failed, activityChanged
-    case stillRunning
+    case stillRunning, simulatorTimedOut, simulatorStillBooted
+
+    public var needsStatusCheck: Bool { self == .simulatorTimedOut || self == .simulatorStillBooted }
 
     public var isPending: Bool { self == .pending || self == .processPending }
 
@@ -89,6 +93,8 @@ public enum CloseOutcome: String, Sendable {
         case .processPending: language.text("Durdurma bekleniyor", "Waiting for process to stop")
         case .failed: language.text("Kapatma tamamlanmadı", "Could not close target")
         case .activityChanged: language.text("İş durumu değişti", "Activity changed")
+        case .simulatorStillBooted: language.text("25 sn geçti, cihaz süreci hâlâ çalışıyor", "Device process still running after 25 seconds")
+        case .simulatorTimedOut: language.text("25 sn geçti, kapanış doğrulanamadı", "Closure unconfirmed after 25 seconds")
         case .stillRunning: language.text("Hedef hâlâ çalışıyor", "Target is still running")
         }
     }
@@ -105,6 +111,7 @@ public enum CloseOutcome: String, Sendable {
         case .processPending: language.text("Durdurma isteği gönderildi. Süreç henüz sonlanmadı.", "The stop request was sent. The process is still running.")
         case .failed: language.text("Hedefin durumunu kontrol edip yeniden deneyebilirsiniz", "Check the target’s status and try again")
         case .activityChanged: language.text("Son gözlem değişti. Güncel gerekçeyi okuyup yeniden onaylayın.", "Activity changed. Review the latest reason and confirm again.")
+        case .simulatorTimedOut, .simulatorStillBooted: language.text("Önceki komut hâlâ sürüyor. Durum kontrolü yeni bir kapatma isteği göndermez.", "The previous command is still running. Checking status won’t send another shutdown request.")
         case .stillRunning: language.text("Hedefin durumunu inceleyip yeniden onaylayabilirsiniz", "Review the target’s status before confirming again")
         }
     }
@@ -140,6 +147,7 @@ public enum CloseBatch {
                 ? .identityChanged : .unavailable
         }
         guard live.name == request.name, live.displayGroup == request.displayGroup else { return .identityChanged }
+        if request.action == .considerClosing && live.action != .considerClosing { return .activityChanged }
         if let caution = live.cautionIdentity, !caution.isEmpty, caution != request.cautionIdentity {
             return .activityChanged
         }
@@ -156,18 +164,17 @@ public enum CloseBatch {
         let plan = confirmed.filter { included.insert($0.target).inserted }
         var results = [CloseResult?](repeating: nil, count: plan.count)
 
-        await withTaskGroup(of: (Int, CloseResult).self) { tasks in
-            var next = plan.enumerated().makeIterator()
-            for _ in 0..<min(4, plan.count) {
-                if let entry = next.next() {
-                    tasks.addTask { await perform(entry, current: current, using: close) }
+        // A wave shares a fresh scan. Queued targets never reuse an earlier wave.
+        for start in stride(from: 0, to: plan.count, by: 4) {
+            let live = Task.isCancelled ? nil : await current()
+            await withTaskGroup(of: (Int, CloseResult).self) { tasks in
+                for index in start..<min(start + 4, plan.count) {
+                    let request = plan[index]
+                    tasks.addTask { await perform((index, request), live: live, using: close) }
                 }
-            }
-            while let (index, result) = await tasks.next() {
-                results[index] = result
-                await onResult(result)
-                if let entry = next.next() {
-                    tasks.addTask { await perform(entry, current: current, using: close) }
+                for await (index, result) in tasks {
+                    results[index] = result
+                    await onResult(result)
                 }
             }
         }
@@ -175,11 +182,10 @@ public enum CloseBatch {
     }
 
     private static func perform(
-        _ entry: (Int, CloseRequest), current: @Sendable () async -> [CloseRequest]?,
+        _ entry: (Int, CloseRequest), live: [CloseRequest]?,
         using close: @Sendable (CloseRequest) async -> CloseOutcome
     ) async -> (Int, CloseResult) {
         let (index, request) = entry
-        let live = Task.isCancelled ? nil : await current()
         let outcome: CloseOutcome
         if Task.isCancelled {
             outcome = .unavailable

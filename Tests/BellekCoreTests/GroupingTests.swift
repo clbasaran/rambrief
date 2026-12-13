@@ -303,6 +303,31 @@ struct GroupingTests {
         ]
     }
 
+    @Test func pythonDescendantChangesApprovalWithoutDoubleCounting() throws {
+        let worker = process(81, "Python", path: "/usr/bin/python3")
+        let shell = process(82, "sh", parent: 81)
+        func request(_ pid: Int32?) throws -> CloseRequest {
+            var processes = [worker, shell]
+            if let pid {
+                processes.append(process(pid, "ffmpeg", parent: 82, cwd: "/projects/Sun",
+                                         arguments: ["-i", "(girdi)", "output.mp4"]))
+            }
+            let groups = group(processes, projectPaths: ["/projects/Sun"])
+            #expect(groups.compactMap(\.footprint).reduce(0, +) == UInt64(processes.count * 1000))
+            var engine = RecommendationEngine()
+            let assessed = engine.assess(groups, pressure: .normal, date: clock + 800, uptime: 800)
+            return try #require(assessed.first { $0.group.name == "Python" }?.closeRequest)
+        }
+        let before = try request(nil)
+        let active = try request(83)
+        let replacement = try request(84)
+        #expect(active.action == .keepOpen)
+        #expect(active.context?.contains("Sun") == true)
+        #expect(active.caution?.contains("FFmpeg") == true)
+        #expect(CloseBatch.validationFailure(for: before, current: [active]) == .activityChanged)
+        #expect(CloseBatch.validationFailure(for: active, current: [replacement]) == .activityChanged)
+    }
+
     private func process(
         _ pid: Int32, _ name: String, parent: Int32 = 1, path: String? = nil, cwd: String? = nil,
         arguments: [String] = [], simulatorID: String? = nil, footprint: UInt64? = 1_000, cpu: Double? = 0,

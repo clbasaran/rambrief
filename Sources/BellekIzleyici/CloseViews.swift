@@ -5,12 +5,21 @@ import SwiftUI
 @Observable
 final class CloseReview: Identifiable {
     nonisolated let id = UUID()
+    let created = Date()
+    var unresolved: Int { results.values.count { $0.outcome.isPending || $0.outcome.needsStatusCheck } }
+    var activeCount: Int { requests.count { $0.action == .keepOpen } }
+
+    func excludeMissing(_ available: Set<CloseTarget>) {
+        guard stage == .review, requests.contains(where: { !available.contains($0.id) }) else { return }
+        plan.excludeMissing(available: available)
+    }
 
     enum Stage { case review, submitting, completed }
 
     private(set) var plan: CloseReviewPlan
     private(set) var stage = Stage.review
     private(set) var results: [CloseTarget: CloseResult] = [:]
+    private(set) var checkedAt: [CloseTarget: Date] = [:]
     private(set) var baseline: ComparisonSample?
     private(set) var followUp: ComparisonSample?
     private var completedAt: Date?
@@ -52,8 +61,9 @@ final class CloseReview: Identifiable {
     }
 
     func reconcile(_ result: CloseResult) {
-        guard stage == .completed, results[result.id]?.outcome.isPending == true else { return }
+        guard stage == .completed, let old = results[result.id]?.outcome, old.isPending || old.needsStatusCheck else { return }
         results[result.id] = result
+        checkedAt[result.id] = .now
         if result.outcome == .closed {
             followUp = nil
             completedAt = .now
@@ -64,6 +74,22 @@ final class CloseReview: Identifiable {
         guard stage == .completed, hasClosedTargets, followUp == nil,
               let completedAt, reading.date > completedAt else { return }
         followUp = ComparisonSample(reading)
+    }
+}
+
+@MainActor
+struct ReviewHistory {
+    private(set) var reviews: [CloseReview] = []
+
+    mutating func add(_ review: CloseReview) {
+        reviews.removeAll { $0.id == review.id }
+        reviews.insert(review, at: 0)
+        var finalized = 0
+        reviews.removeAll {
+            if $0.unresolved > 0 { return false }
+            finalized += 1
+            return finalized > 10
+        }
     }
 }
 
@@ -115,6 +141,7 @@ struct CloseReviewSheet: View {
     let submit: ([CloseRequest], @escaping @MainActor @Sendable (CloseResult) -> Void) async -> [CloseResult]
     let remove: (CloseTarget) -> Void
     let retry: (Set<CloseTarget>) -> Void
+    let checkStatus: (CloseTarget) -> Void
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.appLanguage) private var language
@@ -157,6 +184,11 @@ struct CloseReviewSheet: View {
                 .font(.system(size: 21, weight: .semibold))
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityFocused($headingFocused)
+            if review.stage == .review {
+                Text(language.text("Etkin iş bulunan hedefler: \(review.activeCount) · Listeden düşenler: \(review.plan.missing.count)",
+                                   "Active targets: \(review.activeCount) · No longer available: \(review.plan.missing.count)"))
+                    .font(DashboardType.annotation)
+            }
             Text(summary)
                 .font(DashboardType.body)
                 .foregroundStyle(palette.secondary)
@@ -193,7 +225,7 @@ struct CloseReviewSheet: View {
             let finished = review.results.count
             return language.text("\(finished)/\(count) hedefin sonucu alındı", "Results received for \(finished) of \(targetCount)")
         case .completed:
-            let pending = review.results.values.count { $0.outcome.isPending }
+            let pending = review.unresolved
             guard pending > 0 else { return targetCount }
             let pendingCount = pending == 1 ? "1 result pending" : "\(pending) results pending"
             return language.text("\(targetCount), \(pending) sonuç bekleniyor", "\(targetCount), \(pendingCount)")
@@ -233,7 +265,7 @@ struct CloseReviewSheet: View {
         ForEach(requests) { request in
             HStack(alignment: .center, spacing: 12) {
                 targetRow(request)
-                if review.stage == .review && review.plan.outsideScope.contains(request.id) {
+                if review.stage == .review {
                     let targetLabel = [request.name, request.context].compactMap { $0 }.joined(separator: ", ")
                     Button(language.text("Çıkar", "Remove")) { remove(request.id) }
                         .accessibilityLabel(language.text("Seçimden çıkar \(targetLabel)", "Remove \(targetLabel) from selection"))
@@ -268,11 +300,6 @@ struct CloseReviewSheet: View {
                     .foregroundStyle(palette.secondary)
             }
             if review.stage == .review {
-                if review.plan.missing.contains(request.id) {
-                    Label(language.text("Son ölçümde listelenmiyor", "Absent from the last sample"), systemImage: "questionmark.circle")
-                        .font(DashboardType.annotation)
-                        .foregroundStyle(palette.secondary)
-                }
                 if let caution = request.caution {
                     Label(caution, systemImage: "exclamationmark.triangle")
                         .font(DashboardType.body)
@@ -282,6 +309,15 @@ struct CloseReviewSheet: View {
                 Label(result.outcome.title(for: request.target, in: language), systemImage: result.outcome.symbol)
                     .font(DashboardType.body.weight(.semibold))
                     .foregroundStyle(result.outcome.needsAttention ? palette.decision : palette.ink)
+                if result.outcome.needsStatusCheck {
+                    HStack {
+                        Button(language.text("Durumu kontrol et", "Check status")) { checkStatus(request.id) }
+                        if let time = review.checkedAt[request.id] {
+                            Text(time.formatted(date: .omitted, time: .standard))
+                                .font(DashboardType.annotation)
+                        }
+                    }
+                }
                 if let detail = result.detail(in: language) {
                     Text(detail)
                         .font(DashboardType.annotation)
@@ -387,7 +423,7 @@ private extension CloseOutcome {
     var symbol: String {
         switch self {
         case .closed, .alreadyClosed: return "checkmark.circle"
-        case .pending, .processPending: return "clock"
+        case .pending, .processPending, .simulatorTimedOut, .simulatorStillBooted: return "clock"
         case .identityChanged, .activityChanged: return "arrow.triangle.2.circlepath"
         case .unavailable, .rejected, .failed, .stillRunning: return "exclamationmark.circle"
         }

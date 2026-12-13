@@ -32,6 +32,7 @@ public struct ProcessCoverage: Sendable {
 }
 
 public struct GroupMember: Identifiable, Sendable {
+    public let pid: Int32?
     public let id: String
     public let name: String
     public let detail: String?
@@ -41,11 +42,12 @@ public struct GroupMember: Identifiable, Sendable {
     public let coverage: ProcessCoverage?
 
     public init(
-        id: String, name: String, detail: String? = nil, footprint: UInt64? = nil,
+        id: String, name: String, pid: Int32? = nil, detail: String? = nil, footprint: UInt64? = nil,
         cpu: Double? = nil, children: [GroupMember] = [], coverage: ProcessCoverage? = nil
     ) {
         self.id = id
         self.name = name
+        self.pid = pid
         self.detail = detail
         self.footprint = footprint
         self.cpu = cpu
@@ -135,7 +137,10 @@ public struct Recommendation: Sendable {
     public let action: RecommendationAction
     public let reason: String
 
-    public init(_ action: RecommendationAction, _ reason: String) {
+    public let repeatedActivity: Bool
+
+    public init(_ action: RecommendationAction, _ reason: String, repeatedActivity: Bool = false) {
+        self.repeatedActivity = repeatedActivity
         self.action = action
         self.reason = reason
     }
@@ -175,7 +180,7 @@ public struct AssessedGroup: Identifiable, Sendable {
             }
         }
         let actionName = group.closeDisplayName ?? group.name
-        let activityCaution = group.activityIdentity == nil ? nil : group.uncertainty
+        let activityCaution = group.uncertainty
         let cautions = [group.closeCaution, caution, activityCaution].compactMap { $0 }
         let cautionText = cautions.enumerated().compactMap { index, text in
             cautions[..<index].contains(text) ? nil : text
@@ -184,10 +189,10 @@ public struct AssessedGroup: Identifiable, Sendable {
             group.closeCaution.map { "scope:\($0)" },
             group.activeReason.map { "active:\($0)" }, group.uncertainty.map { "uncertain:\($0)" }
         ].compactMap { $0 }.joined(separator: "\n")
-        let cautionKey = [risk, group.activityIdentity.map { "job:\($0)" } ?? ""]
+        let cautionKey = [risk, recommendation.repeatedActivity ? "cpu:repeated" : "", group.activityIdentity.map { "job:\($0)" } ?? ""]
             .filter { !$0.isEmpty }.joined(separator: "\n")
         return CloseRequest(
-            target: target, name: actionName, context: labels.isEmpty ? nil : labels.joined(separator: ", "),
+            target: target, name: actionName, action: recommendation.action, context: labels.isEmpty ? nil : labels.joined(separator: ", "),
             caution: cautionText.isEmpty ? nil : cautionText, cautionIdentity: cautionKey,
             displayGroup: actionName == group.name ? nil : group.name
         )

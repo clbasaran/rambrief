@@ -18,6 +18,7 @@ struct WorkRow: View {
     let selected: Bool
     let palette: ConsolePalette
     let closeControl: WorkCloseControl?
+    var matchContext: String? = nil
     let onFocus: (Bool) -> Void
     let toggle: () -> Void
 
@@ -170,7 +171,7 @@ struct WorkRow: View {
     }
 
     private var context: String? {
-        var pieces = [group.subtitle].compactMap { $0 }
+        var pieces = [matchContext?.isEmpty == false ? matchContext : nil, group.subtitle].compactMap { $0 }
         if group.kind == .simulator, let started = group.startedAt,
            (!live || item.recommendation.action != .wait),
            let sampledAt, let age = DashboardFormat.uptime(started: started, sampled: sampledAt, language: language) {

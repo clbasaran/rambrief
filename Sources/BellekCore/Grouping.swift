@@ -32,11 +32,21 @@ public struct Grouping: Sendable {
         var simulatorInfrastructure: [ProcessItem] = []
         var unlinked: [ProcessItem] = []
 
+        // Carry risk through verified ancestry without charging the job twice.
+        var pythonJobs: [Int32: [ProcessItem]] = [:]
+        for job in desktopProcesses where job.job != nil {
+            var parent = job.parentPID
+            var visited: Set<Int32> = [job.process.pid]
+            while let pid = parent, visited.insert(pid).inserted, let ancestor = graph.byPID[pid] {
+                if ancestor.pythonWork != nil { pythonJobs[pid, default: []].append(job) }
+                parent = ancestor.parentPID
+            }
+        }
         for item in desktopProcesses {
             if isSharedSimulatorProcess(item.process) {
                 simulatorInfrastructure.append(item)
             } else if let python = item.pythonWork {
-                groups.append(pythonGroup(item, work: python, watched: watchedFolders))
+                groups.append(pythonGroup(item, work: python, watched: watchedFolders, jobs: pythonJobs[item.process.pid] ?? []))
             } else if let app = item.appRoot {
                 apps[app, default: []].append(item)
             } else if item.job != nil {
@@ -220,7 +230,7 @@ public struct Grouping: Sendable {
         )
     }
 
-    private func pythonGroup(_ item: ProcessItem, work: PythonWork, watched: [String]) -> GroupObservation {
+    private func pythonGroup(_ item: ProcessItem, work: PythonWork, watched: [String], jobs: [ProcessItem]) -> GroupObservation {
         let language = AppLanguage.current
         let process = item.process
         let totals = Totals([item])
@@ -272,13 +282,22 @@ public struct Grouping: Sendable {
         }
         let project = projectHint(process, watched: watched, allowInference: true)
         if let project { evidence.append(project.reason) }
+        let linked = jobs.sorted { $0.process.pid < $1.process.pid }
+        let projects = linked.compactMap { projectHint($0.process, watched: watched, allowInference: true)?.name }
+        let names = Array(Set(linked.map { $0.job == .video ? "FFmpeg · " + jobTitle($0) : jobTitle($0) })).sorted().joined(separator: ", ")
+        let note = linked.isEmpty ? nil : language.text("Alt iş: \(names)", "Child work: \(names)")
+        if let note { evidence.append(note) }
         return GroupObservation(
             id: "python:\(processKey(process))", kind: .work, name: "Python",
             subtitle: "\(role), PID \(process.pid)", icon: .terminal,
             footprint: totals.footprint, inaccessibleCount: totals.inaccessibleCount, cpu: totals.cpu,
             members: [member(process)], evidence: evidence, startedAt: process.startedAt,
-            projectNames: project.map { [$0.name] } ?? [], coverage: totals.coverage,
-            closeTarget: work.target, closeCaution: caution, memberIdentities: totals.memberIdentities,
+            activeReason: linked.contains { jobReason($0) != nil } ? note : nil,
+            uncertainty: linked.allSatisfy { jobReason($0) == nil } ? note : nil,
+            projectNames: Array(Set(projects + [project?.name].compactMap { $0 })).sorted(), coverage: totals.coverage,
+            closeTarget: work.target, closeCaution: caution,
+            activityIdentity: combinedActivityIdentity(linked.map { processKey($0.process) }),
+            memberIdentities: totals.memberIdentities,
             closeRiskIdentity: "scope:python:\(cautionKey)"
         )
     }
@@ -1103,7 +1122,7 @@ private func sortedProcesses(_ items: [ProcessItem]) -> [ProcessItem] {
 
 private func member(_ process: RawProcess) -> GroupMember {
     GroupMember(id: processKey(process), name: process.appName ?? process.name,
-                detail: "PID \(process.pid)", footprint: process.footprint, cpu: process.cpu,
+                pid: process.pid, detail: "PID \(process.pid)", footprint: process.footprint, cpu: process.cpu,
                 coverage: ProcessCoverage(total: 1, ramMeasured: process.footprint == nil ? 0 : 1,
                                           cpuMeasured: process.cpu == nil ? 0 : 1))
 }

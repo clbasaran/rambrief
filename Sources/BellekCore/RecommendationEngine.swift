@@ -14,7 +14,8 @@ public struct RecommendationEngine: Sendable {
         let startedAt: Date
         var quietSince: TimeInterval?
         var lastQuietAt: TimeInterval?
-        var consecutiveBusySamples = 0
+        var lastBusyAt: TimeInterval?
+        var repeatedActivity = false
     }
 
     private var simulators: [String: SimulatorObservation] = [:]
@@ -61,12 +62,15 @@ public struct RecommendationEngine: Sendable {
         if cpu < quietCPUThreshold {
             state.quietSince = state.quietSince ?? uptime
             state.lastQuietAt = uptime
-            state.consecutiveBusySamples = 0
+            if let busy = state.lastBusyAt, uptime - busy > 15 { state.repeatedActivity = false }
         } else {
-            state.consecutiveBusySamples = min(state.consecutiveBusySamples + 1, 2)
-            if state.consecutiveBusySamples == 2 {
+            // One transient spike is tolerated. Repeated bursts invalidate quiet time.
+            if let busy = state.lastBusyAt, uptime - busy <= 15 {
                 state.quietSince = nil
+                state.lastQuietAt = nil
+                state.repeatedActivity = true
             }
+            state.lastBusyAt = uptime
         }
         simulators[group.id] = state
 
@@ -103,6 +107,12 @@ public struct RecommendationEngine: Sendable {
             }
             guard group.idleEligible else {
                 return Recommendation(.uncertain, language.text("Cihazdaki etkin işler tam olarak doğrulanamadı", "Could not verify all activity on this device"))
+            }
+            if simulators[group.id]?.repeatedActivity == true {
+                return Recommendation(.uncertain, language.text(
+                    "CPU etkinliği tekrarlanıyor, cihazın boşta olduğu doğrulanamadı",
+                    "Repeated CPU activity prevents confirming that the device is idle"
+                ), repeatedActivity: true)
             }
             if age >= olderSimulatorAge, pressure == .warning || pressure == .critical {
                 guard group.cpu != nil else {

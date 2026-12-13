@@ -27,7 +27,7 @@ The script creates a locally signed app at `Dist/RAM Brief.app`. Run `swift run 
 
 ### Usage
 
-Choose **Language → English** in the menu bar. On a fresh install, start with **Dil → English**. RAM Brief remembers your choice the next time you open it.
+RAM Brief opens in Turkish if your primary language is Turkish and in English otherwise. The **Language** menu remembers your choice.
 
 1. Open `Dist/RAM Brief.app` in Finder. The top panel shows current memory pressure, estimated RAM use, physical RAM, compressed memory, swap, total CPU, and the last sample time. The pressure chart appears after the app collects enough samples.
 2. Sort work groups by RAM, CPU, or recent RAM growth. Press **⌘F** to find a group, verified project, subtask, or PID. If the order changes while you are reading a row, **Refresh order** applies the new ranking. Expand a group to see its processes, measurement coverage, and the evidence behind the recommendation.
@@ -40,9 +40,9 @@ While the window is visible, sampling runs about every three seconds. The pressu
 ### Select and close targets
 
 1. Use the checkbox on a work group. **Select all** replaces your previous selection with all eligible apps, simulators, and Python processes in the current search and filter.
-2. Open **Review selection** to see the actual target, its PID or device ID, and any warning about active work. Targets outside the filter are marked and can be removed from the review. If Codex jobs are hosted by ChatGPT, the actual target appears as **ChatGPT**.
+2. Open **Review selection** to see the actual target, its PID or device ID, and any warning about active work. Remove any target before confirming. Missing targets are excluded and hidden selections are marked. If Codex jobs are hosted by ChatGPT, the actual target appears as **ChatGPT**.
 3. After confirmation, results appear per target. RAM Brief rechecks identity and activity before acting. Apps receive a standard macOS quit request and can show their own save dialogs. A simulator shutdown request goes to the single verified device session.
-4. Pending results update as the app checks them. Eligible targets can be selected and reviewed again. When enough samples are available, the outcome shows before-and-after values for system RAM and memory pressure. The difference includes all system changes during the measurement window.
+4. Open **History** for pending actions and the last ten completed batches. If a simulator command stalls, **Check status** reads its process state without sending another request. Eligible targets can be selected and reviewed again. When enough samples are available, the outcome shows before-and-after values for system RAM and memory pressure. The difference includes all system changes during the measurement window.
 
 Python rows show the PID and any verified ownership. You can select them individually or use **Select all** with a search or filter. Confirmation sends a termination request (SIGTERM) to the listed PID. Stopping a Codex MCP process may interrupt its tool or a call in progress.
 
@@ -87,7 +87,7 @@ Betik, bu Mac için yerel olarak imzalı `Dist/RAM Brief.app` paketini oluşturu
 
 ### Kullanım
 
-Menü çubuğunda **Dil → Türkçe** ile arayüz dilini seçebilirsiniz. RAM Brief seçiminizi sonraki açılışlarda hatırlar.
+İlk açılışta birincil sistem dili Türkçeyse Türkçe, diğer durumlarda İngilizce kullanılır. **Dil** menüsünden değiştirebilirsiniz. RAM Brief seçiminizi sonraki açılışlarda hatırlar.
 
 1. Finder’da `Dist/RAM Brief.app` dosyasını açın. Üst panelde güncel bellek baskısı ile kullanılan ve fiziksel RAM’i birlikte okuyun. Örnekler biriktikçe zaman çizgisi görünür. Sıkıştırılmış bellek, swap, toplam CPU ve son ölçüm saati panelin altındaki ölçüm satırında yer alır.
 2. İş listesini RAM’e, CPU’ya veya yakın dönem RAM artışına göre sıralayın. **⌘F** ile ad, bilinen proje, alt iş veya PID arayın. Okuduğunuz satır sabitlenirken sıralama değişirse **Sırayı güncelle** görünür. Bir grubu açarak alt süreçleri, ölçüm kapsamını ve önerinin dayanağını görün.
@@ -100,9 +100,9 @@ Pencere görünürken ölçümler yaklaşık üç saniyede bir yenilenir. Baskı
 ### Seçerek kapatma
 
 1. İş grubu satırındaki seçim kutusunu kullanın. **Tümünü Seç**, önceki seçimin yerine arama ve süzgeçteki bütün uygun uygulamaları, simülatörleri ve Python süreçlerini işaretler.
-2. **Seçimi gözden geçir** ile gerçek hedef adını, PID veya cihaz kimliğini ve ilgili iş uyarısını okuyun. Filtre dışında kalan seçimler ayrıca işaretlenir ve onaydan çıkarılabilir. Örneğin Codex işleri ChatGPT uygulamasında çalışıyorsa kapatma hedefi ekranda **ChatGPT** olarak görünür.
+2. **Seçimi gözden geçir** ile gerçek hedef adını, PID veya cihaz kimliğini ve ilgili iş uyarısını okuyun. Her hedefi onaydan çıkarabilirsiniz. Kaybolan hedefler işlemden çıkarılır, filtre dışında kalanlar işaretlenir. Örneğin Codex işleri ChatGPT uygulamasında çalışıyorsa kapatma hedefi ekranda **ChatGPT** olarak görünür.
 3. Onaydan sonra her hedefin sonucu ayrı görünür. Hedefin kimliği ve iş durumu, sırası geldiğinde yeniden ölçülür. Uygulamalara normal macOS kapatma isteği gönderilir ve varsa kendi kayıt pencereleri açılabilir. Simülatör kapatma isteği doğrulanan tek cihaz oturumuna gider.
-4. İşlem sonuçlarında bekleyen hedeflerin durumu güncellenir. Uygun hedefler yeniden seçilip onaylanabilir. Yeterli ölçüm varsa önceki ve sonraki sistem RAM’i ile bellek baskısı görünür. Bu fark ölçüm aralığındaki bütün sistem değişimlerini içerir.
+4. **İşlem geçmişi** bekleyen işlemleri ve tamamlanan son on grubu gösterir. Simülatör komutu takılırsa **Durumu kontrol et** yeni istek göndermeden cihaz sürecini kontrol eder. Uygun hedefler yeniden seçilip onaylanabilir. Yeterli ölçüm varsa önceki ve sonraki sistem RAM’i ile bellek baskısı görünür. Bu fark ölçüm aralığındaki bütün sistem değişimlerini içerir.
 
 Python satırında PID ve doğrulanabilen sahiplik görünür. Python süreçlerini satır kutularıyla işaretleyebilir veya arama ve süzgeçteki sonuçları **Tümünü Seç** ile seçebilirsiniz. Onayda belirtilen PID’ye durdurma isteği (SIGTERM) gönderilir. Bir Codex MCP süreci durursa bağlı araç veya devam eden çağrı kesilebilir.
 
